@@ -24,11 +24,15 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = System.getenv("KEYSTORE_PATH")
+        ?: error("KEYSTORE_PATH is required for a release build")
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+        ?: error("KEYSTORE_PASSWORD is required for a release build")
+      keyAlias = System.getenv("KEY_ALIAS")
+        ?: error("KEY_ALIAS is required for a release build")
       keyPassword = System.getenv("KEY_PASSWORD")
+        ?: error("KEY_PASSWORD is required for a release build")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
