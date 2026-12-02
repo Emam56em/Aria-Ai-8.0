@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - fix/firebase-initialization
   workflow_dispatch:
 
 jobs:
@@ -14,6 +15,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify Firebase configuration
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            echo "ERROR: app/google-services.json is missing."
+            exit 1
+          fi
+          grep -q "com.aistudio.ariaai.vqmxtr" app/google-services.json || {
+            echo "ERROR: app/google-services.json does not contain package com.aistudio.ariaai.vqmxtr"
+            exit 1
+          }
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -39,18 +51,50 @@ jobs:
             fi
           fi
 
-      - name: Build Debug APK
+      - name: Prepare release upload keystore
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+            STORE_PW="$SECRET_STORE_PASSWORD"
+            KEY_PW="$SECRET_KEY_PASSWORD"
+          else
+            STORE_PW="aria-release-keystore-pass"
+            KEY_PW="aria-release-keystore-pass"
+            rm -f "$KEYSTORE_FILE"
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -storepass "$STORE_PW" -alias upload -keypass "$KEY_PW" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Aria AI Release,O=AriaAI,C=US"
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$STORE_PW" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
+
+      - name: Build Release and Debug APKs
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew assembleRelease assembleDebug --no-daemon
           else
-            gradle assembleDebug --no-daemon
+            gradle assembleRelease assembleDebug --no-daemon
           fi
+
+      - name: Upload Release APK (Phone Ready)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aria-AI-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Aria-AI-4.0-debug-apk
+          name: Aria-AI-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,8 +50,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.data.local.LocalAriaPrefs
 import com.example.domain.GreetingEngine
+import com.example.firebase.FirebaseDiagnostics
 import com.example.model.LanguageMode
 import com.example.model.UserProfile
 import java.util.TimeZone
@@ -87,6 +91,7 @@ fun SettingsScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val deviceTz = remember { TimeZone.getDefault().id }
+    val firebaseDiag by FirebaseDiagnostics.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(statusBanner) {
         if (!statusBanner.isNullOrBlank()) {
@@ -305,6 +310,67 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
                     Spacer(modifier = Modifier.padding(horizontal = 4.dp))
                     Text("চ্যাট হিস্ট্রি পরিষ্কার করুন / Clear Chat History")
+                }
+
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("firebase_status_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = if (firebaseDiag.isDefaultAppInitialized) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
+                            )
+                            Text(
+                                "Firebase & Build Status",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            text = "Build: ${firebaseDiag.buildMode} • App ID: ${BuildConfig.APPLICATION_ID}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "FirebaseApp: ${if (firebaseDiag.isDefaultAppInitialized) "Initialized (${firebaseDiag.projectId ?: "unknown"})" else "Not initialized"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (firebaseDiag.isDefaultAppInitialized) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+                        Text(
+                            text = "App Check: ${firebaseDiag.appCheckProvider} (${firebaseDiag.appCheckTokenStatus})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!firebaseDiag.lastError.isNullOrBlank()) {
+                            Text(
+                                text = "Last error: ${firebaseDiag.lastError}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

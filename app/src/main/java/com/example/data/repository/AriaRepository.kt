@@ -18,14 +18,21 @@ import com.example.model.MemoryCategory
 import com.example.model.MessageRole
 import com.example.model.MessageStatus
 import com.example.model.UserProfile
+import com.example.firebase.FirebaseDiagnostics
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestOptions
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.TextPart
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.google.firebase.appcheck.FirebaseAppCheck
 import java.io.IOException
 import java.net.ConnectException
@@ -59,7 +66,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "AriaRepository"
-private const val GEMINI_MODEL_NAME = "gemini-3.8-flash"
+private const val GEMINI_MODEL_NAME = "gemini-4-hydrogen"
 private const val GEMINI_FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
 private const val GEMINI_ENDPOINT_HOST = "firebasevertexai.googleapis.com"
 private const val GEMINI_ENDPOINT_URI = "https://firebasevertexai.googleapis.com"
@@ -76,8 +83,23 @@ private const val REACHABILITY_PROBE_TIMEOUT_MS = 4_000L
 private const val APP_CHECK_WARMUP_TIMEOUT_MS = 8_000L
 private const val LOCAL_USER_ID = "local_user"
 
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
+
 private data class ModelCacheKey(
     val modelName: String,
+    val thinkingLevel: ThinkingLevel,
     val systemPromptHash: Int,
     val requestTimeoutMs: Long
 )
@@ -105,11 +127,13 @@ class AriaRepository(
 
     private fun getOrCreateModel(
         modelName: String,
+        thinkingLevel: ThinkingLevel,
         systemPrompt: String,
         requestTimeoutMs: Long
     ): GenerativeModel {
         val key = ModelCacheKey(
             modelName = modelName,
+            thinkingLevel = thinkingLevel,
             systemPromptHash = systemPrompt.hashCode(),
             requestTimeoutMs = requestTimeoutMs
         )
@@ -118,6 +142,9 @@ class AriaRepository(
                 modelName = modelName,
                 generationConfig = generationConfig {
                     temperature = 0.7f
+                    thinkingConfig = thinkingConfig {
+                        this.thinkingLevel = thinkingLevel
+                    }
                 },
                 systemInstruction = content { text(systemPrompt) },
                 requestOptions = RequestOptions(timeoutInMillis = requestTimeoutMs)
@@ -205,13 +232,17 @@ class AriaRepository(
         withContext(Dispatchers.IO) {
             withTimeoutOrNull(APP_CHECK_WARMUP_TIMEOUT_MS) {
                 try {
+                    FirebaseDiagnostics.ensureFirebaseReady(appContext)
                     val token = suspendCancellableCoroutine<String?> { cont ->
                         FirebaseAppCheck.getInstance().getAppCheckToken(false)
                             .addOnSuccessListener { result ->
+                                FirebaseDiagnostics.recordAppCheckTokenStatus("Verified")
                                 if (cont.isActive) cont.resume(result?.token)
                             }
                             .addOnFailureListener { e ->
-                                Log.w(TAG, "App Check warm-up failed: ${e.message}")
+                                val msg = e.localizedMessage ?: e::class.java.simpleName
+                                Log.w(TAG, "App Check warm-up failed: $msg")
+                                FirebaseDiagnostics.recordAppCheckTokenStatus("Token check failed", msg)
                                 if (cont.isActive) cont.resume(null)
                             }
                     }
@@ -221,7 +252,9 @@ class AriaRepository(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "App Check warm-up skipped: ${e.message}")
+                    val msg = e.localizedMessage ?: e::class.java.simpleName
+                    Log.w(TAG, "App Check warm-up skipped: $msg")
+                    FirebaseDiagnostics.recordAppCheckTokenStatus("Unavailable", msg)
                 }
             }
         }
@@ -437,6 +470,8 @@ class AriaRepository(
                 )
             }
 
+            FirebaseDiagnostics.ensureFirebaseReady(appContext)
+
             val greeting = GreetingEngine.currentGreeting(profile.timezoneId)
             val activeMemories = memories
                 .sortedWith(compareByDescending<AssistantMemory> { it.pinned })
@@ -454,6 +489,7 @@ class AriaRepository(
 
             val primaryModel = getOrCreateModel(
                 modelName = GEMINI_MODEL_NAME,
+                thinkingLevel = ThinkingLevel.LOW,
                 systemPrompt = systemPrompt,
                 requestTimeoutMs = PRIMARY_REQUEST_TIMEOUT_MS
             )
@@ -510,13 +546,45 @@ class AriaRepository(
         } catch (e: Exception) {
             val detail = formatDetailedError(e)
             Log.e(TAG, "Firebase AI generation failed: $detail", e)
-            Result.failure(
-                IllegalStateException(
-                    "উত্তর তৈরি করা যায়নি ($detail)। অনুগ্রহ করে নেটওয়ার্ক দেখে পুনরায় চেষ্টা করুন।",
-                    e
-                )
-            )
+            val lower = detail.lowercase()
+            val userMessage = when {
+                "firebaseapp" in lower || "google_app_id" in lower ->
+                    "Firebase ঠিকভাবে ইনিশিয়ালাইজ হয়নি ($detail)।"
+                "app check" in lower || "attestation" in lower || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(lower) && "403" in lower ->
+                    "Firebase App Check যাচাইকরণ ব্যর্থ হয়েছে ($detail)। অনুগ্রহ করে Release APK ব্যবহার করুন বা App Check সেটিংস পরীক্ষা করুন।"
+                else ->
+                    "উত্তর তৈরি করা যায়নি ($detail)। অনুগ্রহ করে নেটওয়ার্ক দেখে পুনরায় চেষ্টা করুন।"
+            }
+            Result.failure(IllegalStateException(userMessage, e))
         }
+    }
+
+    private fun isTransientAiFailure(error: Throwable): Boolean {
+        if (error is RequestTimeoutException || error is QuotaExceededException) {
+            return true
+        }
+        if (error is ServerException) {
+            val message = error.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private fun isNonRetryableClientError(error: Throwable): Boolean {
+        if (error is IllegalStateException && (error.message.orEmpty().contains("FirebaseApp") || error.message.orEmpty().contains("google_app_id"))) {
+            return true
+        }
+        if (error is ServerException) {
+            val message = error.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isDirectNetworkFailure(error: Throwable): Boolean {
@@ -615,10 +683,10 @@ class AriaRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (isDirectNetworkFailure(e)) {
+            if (isDirectNetworkFailure(e) || isNonRetryableClientError(e)) {
                 throw e
             }
-            if (!receivedAnyChunk.get()) {
+            if (!receivedAnyChunk.get() && (isTransientAiFailure(e) || e.message.orEmpty().isNotBlank())) {
                 Log.w(TAG, "Stream failed before first chunk (${formatDetailedError(e)}); trying unary", e)
                 primaryError = e
                 streamNeedsUnaryFallback = true
@@ -654,7 +722,7 @@ class AriaRepository(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Primary unary fallback failed (${formatDetailedError(e)})", e)
-            if (isDirectNetworkFailure(e)) {
+            if (isDirectNetworkFailure(e) || isNonRetryableClientError(e)) {
                 throw e
             }
             if (primaryError == null) {
@@ -667,6 +735,7 @@ class AriaRepository(
             Log.w(TAG, "Retrying with fallback model=$fallbackModelName")
             val fallbackModel = getOrCreateModel(
                 modelName = fallbackModelName,
+                thinkingLevel = ThinkingLevel.MINIMAL,
                 systemPrompt = systemPrompt,
                 requestTimeoutMs = FALLBACK_REQUEST_TIMEOUT_MS
             )
