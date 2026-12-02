@@ -1,0 +1,237 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Personal assistant settings, preferred language, timezone, and voice preferences for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User's preferred name."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["AUTO", "BN", "EN"],
+          "description": "Preferred conversation language mode."
+        },
+        "timezoneId": {
+          "type": "string",
+          "description": "IANA timezone ID used for time-aware greetings."
+        },
+        "ttsEnabled": {
+          "type": "boolean",
+          "description": "Whether text-to-speech playback is enabled."
+        },
+        "autoSpeakVoice": {
+          "type": "boolean",
+          "description": "Whether Aria speaks replies automatically after voice input."
+        },
+        "speechRate": {
+          "type": "number",
+          "description": "Speech playback multiplier (0.5 to 1.5)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "preferredLanguage",
+        "timezoneId",
+        "ttsEnabled",
+        "autoSpeakVoice",
+        "speechRate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "Chat Message",
+      "description": "Conversation turn between the user and Aria AI.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER", "ASSISTANT"],
+          "description": "Message sender role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Message body text."
+        },
+        "languageTag": {
+          "type": "string",
+          "enum": ["BN", "EN", "MIXED"],
+          "description": "Detected language of the message."
+        },
+        "greetingPeriod": {
+          "type": "string",
+          "enum": ["NONE", "MORNING", "AFTERNOON", "EVENING", "NIGHT"],
+          "description": "Greeting period metadata."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["SENT", "ERROR"],
+          "description": "Delivery status."
+        },
+        "sourcesJson": {
+          "type": "string",
+          "description": "Optional serialized Search/Maps grounding links."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "role",
+        "content",
+        "languageTag",
+        "greetingPeriod",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AssistantMemory": {
+      "title": "Assistant Memory",
+      "description": "Structured long-term memory item persisted for the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["PREFERENCES", "PERSONALITY", "INSTRUCTIONS", "PROJECTS", "SUMMARY", "DECISIONS"],
+          "description": "Memory category."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short memory title."
+        },
+        "content": {
+          "type": "string",
+          "description": "Memory content."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the memory is pinned for priority context."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "category",
+        "title",
+        "content",
+        "pinned",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DecisionRecord": {
+      "title": "Decision Record",
+      "description": "Saved structured Sort, Score & Decide evaluation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "topic": {
+          "type": "string",
+          "description": "Decision prompt or topic."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["YES", "NO", "CONDITIONAL"],
+          "description": "Structured verdict."
+        },
+        "category": {
+          "type": "string",
+          "description": "Assigned category."
+        },
+        "score": {
+          "type": "integer",
+          "description": "0-100 calibrated decision score."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Structured reasoning and pros/risks summary."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "topic",
+        "verdict",
+        "category",
+        "score",
+        "summary",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user settings and assistant profile."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "User's private chat history with Aria."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/AssistantMemory" },
+      "description": "User's private Aria long-term memory entries."
+    },
+    "/users/{userId}/decisions/{decisionId}": {
+      "schema": { "$ref": "#/entities/DecisionRecord" },
+      "description": "User's saved decision evaluations and scores."
+    }
+  }
+}

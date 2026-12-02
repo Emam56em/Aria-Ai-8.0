@@ -45,4 +45,26 @@ class FirebaseInitializationTest {
         assertTrue(FirebaseDiagnostics.state.value.isDefaultAppInitialized)
         assertEquals("Debug", FirebaseDiagnostics.state.value.appCheckProvider)
     }
+
+    @Test
+    fun `firestore named database id and default web client id are packaged`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbId = context.getString(R.string.firestore_database_id)
+        assertEquals("ai-studio-android-ariaai40-67671471-a5d5-4b4f-a80f-f537f4e43257", dbId)
+
+        val webClientRes = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        assertTrue("default_web_client_id should be generated for Google Sign-In", webClientRes != 0)
+        assertTrue(context.getString(webClientRes).contains(".apps.googleusercontent.com"))
+    }
+
+    @Test
+    fun `grounding sources serialize and deserialize accurately`() {
+        val original = listOf(
+            com.example.model.GroundingSource("Dhaka Weather", "https://example.com/weather", "WEB"),
+            com.example.model.GroundingSource("Dhanmondi Lake", "https://maps.google.com/?cid=123", "MAPS")
+        )
+        val encoded = com.example.model.GroundingSource.encodeList(original)
+        val decoded = com.example.model.GroundingSource.decodeList(encoded)
+        assertEquals(original, decoded)
+    }
 }

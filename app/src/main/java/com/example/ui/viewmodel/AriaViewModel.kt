@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -7,10 +8,18 @@ import com.example.data.local.AriaPreferencesStore
 import com.example.data.local.LocalAriaPrefs
 import com.example.data.repository.AriaRepository
 import com.example.domain.GreetingEngine
+import com.example.model.AiChatModelOption
 import com.example.model.AssistantMemory
 import com.example.model.ChatMessage
 import com.example.model.ChatUiState
+import com.example.model.DecideSearchUiState
+import com.example.model.DecisionRecord
+import com.example.model.DocAudioAnalysisUiState
+import com.example.model.ImageStudioUiState
 import com.example.model.LanguageMode
+import com.example.model.LiveSessionMode
+import com.example.model.LiveTranscriptTurn
+import com.example.model.LiveVoiceUiState
 import com.example.model.MemoryCategory
 import com.example.model.MessageRole
 import com.example.model.MessageStatus
@@ -19,7 +28,11 @@ import com.example.model.UserProfile
 import com.example.model.VoiceRecognitionLocale
 import com.example.model.VoiceUiState
 import com.example.voice.AriaVoiceManager
+import com.google.firebase.ai.type.LiveSession
+import com.google.firebase.ai.type.PublicPreviewAPI
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -36,10 +49,12 @@ import kotlinx.coroutines.launch
 private const val TAG = "AriaViewModel"
 private const val STOP_TIMEOUT_MS = 5_000L
 
+@OptIn(PublicPreviewAPI::class)
 class AriaViewModel(
     private val repository: AriaRepository,
     private val prefsStore: AriaPreferencesStore,
-    private val voiceManager: AriaVoiceManager
+    private val voiceManager: AriaVoiceManager,
+    private val initialDisplayName: String? = null
 ) : ViewModel() {
 
     val localPrefs: StateFlow<LocalAriaPrefs> = prefsStore.prefsFlow.stateIn(
@@ -86,6 +101,18 @@ class AriaViewModel(
             initialValue = ResourceState.Loading
         )
 
+    val decisionsState: StateFlow<List<DecisionRecord>> = repository.observeDecisions()
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing decisions", error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
     private val _chatUiState = MutableStateFlow(
         ChatUiState(greeting = GreetingEngine.currentGreeting())
     )
@@ -130,6 +157,20 @@ class AriaViewModel(
     private val _memoryActionMessage = MutableStateFlow<String?>(null)
     val memoryActionMessage: StateFlow<String?> = _memoryActionMessage.asStateFlow()
 
+    private val _liveVoiceUiState = MutableStateFlow(LiveVoiceUiState())
+    val liveVoiceUiState: StateFlow<LiveVoiceUiState> = _liveVoiceUiState.asStateFlow()
+    private var activeLiveSession: LiveSession? = null
+    private var liveSessionJob: Job? = null
+
+    private val _imageStudioState = MutableStateFlow(ImageStudioUiState())
+    val imageStudioState: StateFlow<ImageStudioUiState> = _imageStudioState.asStateFlow()
+
+    private val _docAudioState = MutableStateFlow(DocAudioAnalysisUiState())
+    val docAudioState: StateFlow<DocAudioAnalysisUiState> = _docAudioState.asStateFlow()
+
+    private val _decideSearchState = MutableStateFlow(DecideSearchUiState())
+    val decideSearchState: StateFlow<DecideSearchUiState> = _decideSearchState.asStateFlow()
+
     init {
         bootstrapSession()
         startGreetingClock()
@@ -137,6 +178,7 @@ class AriaViewModel(
 
     private fun bootstrapSession() {
         viewModelScope.launch {
+            repository.ensureUserProfileInitialized(initialDisplayName)
             val profile = repository.observeUserProfile().first()
             _voiceLocale.value = VoiceRecognitionLocale.fromLanguageMode(profile.languageModeEnum())
             _chatUiState.update {
@@ -161,8 +203,22 @@ class AriaViewModel(
         }
     }
 
+    // --- Chat & Grounding ---
+
     fun onInputTextChanged(newText: String) {
         _chatUiState.update { it.copy(inputText = newText) }
+    }
+
+    fun selectChatModel(option: AiChatModelOption) {
+        _chatUiState.update { it.copy(selectedModel = option) }
+    }
+
+    fun toggleSearchGrounding() {
+        _chatUiState.update { it.copy(useSearchGrounding = !it.useSearchGrounding) }
+    }
+
+    fun toggleMapsGrounding() {
+        _chatUiState.update { it.copy(useMapsGrounding = !it.useMapsGrounding) }
     }
 
     fun dismissError() {
@@ -190,6 +246,7 @@ class AriaViewModel(
             return
         }
 
+        val stateSnapshot = _chatUiState.value
         _chatUiState.update {
             it.copy(
                 inputText = if (overrideText == null) "" else it.inputText,
@@ -230,6 +287,9 @@ class AriaViewModel(
                 historyMessages = currentMessages,
                 memories = memories,
                 profile = profile,
+                modelOption = stateSnapshot.selectedModel,
+                useSearchGrounding = stateSnapshot.useSearchGrounding,
+                useMapsGrounding = stateSnapshot.useMapsGrounding,
                 onChunk = { partial ->
                     _chatUiState.update { it.copy(streamingReply = partial) }
                 }
@@ -266,6 +326,7 @@ class AriaViewModel(
     fun retryLastFailedMessage() {
         val failedPrompt = _chatUiState.value.lastFailedPrompt ?: return
         if (_chatUiState.value.isSending) return
+        val stateSnapshot = _chatUiState.value
 
         _chatUiState.update {
             it.copy(
@@ -285,6 +346,9 @@ class AriaViewModel(
                 historyMessages = currentMessages,
                 memories = memories,
                 profile = profile,
+                modelOption = stateSnapshot.selectedModel,
+                useSearchGrounding = stateSnapshot.useSearchGrounding,
+                useMapsGrounding = stateSnapshot.useMapsGrounding,
                 onChunk = { partial ->
                     _chatUiState.update { it.copy(streamingReply = partial) }
                 }
@@ -311,6 +375,8 @@ class AriaViewModel(
             }
         }
     }
+
+    // --- Local Voice Dictation / TTS ---
 
     fun startVoiceListening() {
         _voiceError.value = null
@@ -366,6 +432,297 @@ class AriaViewModel(
             onUnavailable = { err -> _voiceError.value = err }
         )
     }
+
+    // --- Gemini Live Voice Conversations & Live BN<->EN Translation ---
+
+    fun setLiveSessionMode(mode: LiveSessionMode) {
+        if (_liveVoiceUiState.value.isActive || _liveVoiceUiState.value.isConnecting) return
+        _liveVoiceUiState.update { it.copy(mode = mode, errorMessage = null) }
+    }
+
+    fun clearLiveTranscripts() {
+        _liveVoiceUiState.update { it.copy(transcriptTurns = emptyList(), errorMessage = null) }
+    }
+
+    fun startLiveVoiceSession() {
+        if (_liveVoiceUiState.value.isActive || _liveVoiceUiState.value.isConnecting) return
+        val mode = _liveVoiceUiState.value.mode
+        val langLabel = userProfile.value.languageModeEnum().labelEn
+
+        _liveVoiceUiState.update {
+            it.copy(isConnecting = true, errorMessage = null)
+        }
+
+        liveSessionJob?.cancel()
+        liveSessionJob = viewModelScope.launch {
+            val connectResult = repository.studioAiService.connectLiveSession(
+                mode = mode,
+                preferredLanguageLabel = langLabel
+            )
+            connectResult.onSuccess { session ->
+                activeLiveSession = session
+                _liveVoiceUiState.update {
+                    it.copy(isConnecting = false, isActive = true, errorMessage = null)
+                }
+                val config = repository.studioAiService.buildLiveAudioConfig { inputText, outputText ->
+                    appendLiveTranscript("You", inputText)
+                    appendLiveTranscript("Aria", outputText)
+                }
+                try {
+                    session.startAudioConversation(config)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Live audio conversation error", e)
+                    _liveVoiceUiState.update {
+                        it.copy(
+                            isConnecting = false,
+                            isActive = false,
+                            errorMessage = e.localizedMessage ?: "Live audio conversation interrupted."
+                        )
+                    }
+                    stopLiveVoiceSession()
+                }
+            }.onFailure { err ->
+                _liveVoiceUiState.update {
+                    it.copy(
+                        isConnecting = false,
+                        isActive = false,
+                        errorMessage = err.localizedMessage ?: "Failed to start Live Voice session."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun appendLiveTranscript(speaker: String, delta: String?) {
+        val clean = delta?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        _liveVoiceUiState.update { state ->
+            val current = state.transcriptTurns.toMutableList()
+            val last = current.lastOrNull()
+            if (last != null && last.speaker == speaker) {
+                current[current.lastIndex] = last.copy(text = "${last.text} $clean".trim())
+            } else {
+                current.add(
+                    LiveTranscriptTurn(
+                        id = UUID.randomUUID().toString(),
+                        speaker = speaker,
+                        text = clean
+                    )
+                )
+            }
+            state.copy(transcriptTurns = current.takeLast(30))
+        }
+    }
+
+    fun stopLiveVoiceSession() {
+        liveSessionJob?.cancel()
+        liveSessionJob = null
+        val session = activeLiveSession
+        activeLiveSession = null
+        _liveVoiceUiState.update { it.copy(isConnecting = false, isActive = false) }
+        if (session != null) {
+            viewModelScope.launch {
+                runCatching { session.stopAudioConversation() }
+                runCatching { session.close() }
+            }
+        }
+    }
+
+    // --- Image Generation & Editing Studio ---
+
+    fun onImagePromptChange(value: String) {
+        _imageStudioState.update { it.copy(prompt = value) }
+    }
+
+    fun onImageAspectRatioChange(ratio: String) {
+        _imageStudioState.update { it.copy(aspectRatioKey = ratio) }
+    }
+
+    fun onSourceImageSelected(bitmap: Bitmap?) {
+        _imageStudioState.update { it.copy(sourceImageBitmap = bitmap, errorMessage = null) }
+    }
+
+    fun generateOrEditImage() {
+        val state = _imageStudioState.value
+        if (state.isGenerating) return
+        _imageStudioState.update { it.copy(isGenerating = true, errorMessage = null) }
+        viewModelScope.launch {
+            val result = repository.studioAiService.generateOrEditImage(
+                prompt = state.prompt,
+                aspectRatioKey = state.aspectRatioKey,
+                sourceImage = state.sourceImageBitmap
+            )
+            result.onSuccess { output ->
+                _imageStudioState.update {
+                    it.copy(
+                        isGenerating = false,
+                        generatedBitmap = output.bitmap,
+                        generatedCaption = output.caption,
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                _imageStudioState.update {
+                    it.copy(
+                        isGenerating = false,
+                        errorMessage = err.localizedMessage ?: "Failed to generate image."
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Docs & Audio Analyzer ---
+
+    fun setAnalysisAudioMode(isAudio: Boolean) {
+        _docAudioState.update {
+            it.copy(
+                isAudioMode = isAudio,
+                selectedFileName = "",
+                selectedMimeType = "",
+                selectedBytes = null,
+                resultText = "",
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onAnalysisFilePicked(fileName: String, mimeType: String, bytes: ByteArray) {
+        _docAudioState.update {
+            it.copy(
+                selectedFileName = fileName,
+                selectedMimeType = mimeType,
+                selectedBytes = bytes,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onDocInstructionChanged(instruction: String) {
+        _docAudioState.update { it.copy(instruction = instruction) }
+    }
+
+    fun onAudioActionModeChanged(actionMode: String) {
+        _docAudioState.update { it.copy(audioActionMode = actionMode) }
+    }
+
+    fun runDocOrAudioAnalysis() {
+        val state = _docAudioState.value
+        if (state.isAnalyzing) return
+        val bytes = state.selectedBytes
+        if (bytes == null || bytes.isEmpty()) {
+            _docAudioState.update {
+                it.copy(errorMessage = "অনুগ্রহ করে একটি ফাইল নির্বাচন করুন। / Please pick a document or audio file first.")
+            }
+            return
+        }
+        _docAudioState.update { it.copy(isAnalyzing = true, errorMessage = null) }
+        viewModelScope.launch {
+            val result = if (state.isAudioMode) {
+                repository.studioAiService.transcribeAndTranslateAudio(
+                    bytes = bytes,
+                    mimeType = state.selectedMimeType.ifBlank { "audio/mpeg" },
+                    actionMode = state.audioActionMode
+                )
+            } else {
+                repository.studioAiService.analyzeDocumentOrFile(
+                    bytes = bytes,
+                    mimeType = state.selectedMimeType.ifBlank { "application/pdf" },
+                    fileName = state.selectedFileName.ifBlank { "document" },
+                    instruction = state.instruction
+                )
+            }
+            result.onSuccess { text ->
+                _docAudioState.update { it.copy(isAnalyzing = false, resultText = text, errorMessage = null) }
+            }.onFailure { err ->
+                _docAudioState.update {
+                    it.copy(
+                        isAnalyzing = false,
+                        errorMessage = err.localizedMessage ?: "Analysis failed."
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Sort, Score & Decide + Smart Search & Match ---
+
+    fun onDecisionTopicChange(topic: String) {
+        _decideSearchState.update { it.copy(decisionTopic = topic) }
+    }
+
+    fun onDecisionContextChange(ctx: String) {
+        _decideSearchState.update { it.copy(decisionContext = ctx) }
+    }
+
+    fun evaluateDecision() {
+        val state = _decideSearchState.value
+        if (state.isScoring) return
+        _decideSearchState.update { it.copy(isScoring = true, decisionError = null) }
+        viewModelScope.launch {
+            val uid = userProfile.value.userId.ifBlank { "user" }
+            val result = repository.studioAiService.evaluateSortScoreDecide(
+                userId = uid,
+                topic = state.decisionTopic,
+                extraContext = state.decisionContext
+            )
+            result.onSuccess { record ->
+                val saveRes = repository.saveDecisionRecord(record)
+                val saved = saveRes.getOrDefault(record)
+                _decideSearchState.update {
+                    it.copy(isScoring = false, latestDecision = saved, decisionError = null)
+                }
+            }.onFailure { err ->
+                _decideSearchState.update {
+                    it.copy(
+                        isScoring = false,
+                        decisionError = err.localizedMessage ?: "Decision evaluation failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteDecision(decisionId: String) {
+        viewModelScope.launch {
+            repository.deleteDecisionRecord(decisionId)
+        }
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _decideSearchState.update { it.copy(searchQuery = query) }
+    }
+
+    fun runSmartSearch() {
+        val state = _decideSearchState.value
+        if (state.isSearching) return
+        _decideSearchState.update { it.copy(isSearching = true, searchError = null) }
+        viewModelScope.launch {
+            val memories = (memoriesState.value as? ResourceState.Success)?.data.orEmpty()
+            val messages = (messagesState.value as? ResourceState.Success)?.data.orEmpty()
+            val result = repository.studioAiService.smartSemanticSearch(
+                query = state.searchQuery,
+                memories = memories,
+                messages = messages
+            )
+            result.onSuccess { matches ->
+                _decideSearchState.update {
+                    it.copy(isSearching = false, searchMatches = matches, searchError = null)
+                }
+            }.onFailure { err ->
+                _decideSearchState.update {
+                    it.copy(
+                        isSearching = false,
+                        searchError = err.localizedMessage ?: "Smart search failed."
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Settings & Memories ---
 
     fun setLanguageMode(mode: LanguageMode) {
         if (mode != LanguageMode.AUTO) {
@@ -496,6 +853,7 @@ class AriaViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        stopLiveVoiceSession()
         voiceManager.release()
     }
 }

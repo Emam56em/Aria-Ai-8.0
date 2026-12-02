@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Psychology
@@ -36,12 +38,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -59,17 +66,24 @@ import com.example.data.local.AriaDatabase
 import com.example.data.local.AriaPreferencesStore
 import com.example.data.local.LocalAriaPrefs
 import com.example.data.repository.AriaRepository
+import com.example.firebase.FirebaseAuthManager
 import com.example.firebase.configureAppCheck
+import com.example.model.StudioToolTab
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StudioScreen
 import com.example.ui.theme.AriaTheme
 import com.example.ui.viewmodel.AriaViewModel
 import com.example.voice.AriaVoiceManager
+import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.launch
 
 private const val ROUTE_HOME = "home"
 private const val ROUTE_CHAT = "chat"
+private const val ROUTE_STUDIO = "studio"
 private const val ROUTE_MEMORY = "memory"
 private const val ROUTE_SETTINGS = "settings"
 
@@ -91,11 +105,20 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val context = LocalContext.current
-            val prefsStore = remember { AriaPreferencesStore(context.applicationContext) }
+            val activityContext = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val prefsStore = remember { AriaPreferencesStore(activityContext.applicationContext) }
+            val authManager = remember { FirebaseAuthManager(activityContext.applicationContext) }
             val localPrefs by prefsStore.prefsFlow.collectAsStateWithLifecycle(
                 initialValue = LocalAriaPrefs()
             )
+            val currentUser by authManager.authUserFlow.collectAsStateWithLifecycle(
+                initialValue = authManager.auth.currentUser
+            )
+
+            var isSigningIn by remember { mutableStateOf(false) }
+            var authError by remember { mutableStateOf<String?>(null) }
+
             val useDarkTheme = localPrefs.darkThemeOverride ?: true
 
             AriaTheme(darkTheme = useDarkTheme) {
@@ -103,7 +126,45 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    AriaAppShell(prefsStore = prefsStore)
+                    val user = currentUser
+                    if (user == null) {
+                        AuthScreen(
+                            isSigningIn = isSigningIn,
+                            errorMessage = authError,
+                            onAttemptAutoSignIn = {
+                                scope.launch {
+                                    authManager.attemptAutoSignIn(activityContext)
+                                }
+                            },
+                            onGoogleSignInClick = {
+                                if (!isSigningIn) {
+                                    isSigningIn = true
+                                    authError = null
+                                    scope.launch {
+                                        val res = authManager.signInWithGoogle(activityContext)
+                                        isSigningIn = false
+                                        res.onFailure { err ->
+                                            authError = err.localizedMessage
+                                        }
+                                    }
+                                }
+                            },
+                            onDismissError = { authError = null }
+                        )
+                    } else {
+                        key(user.uid) {
+                            AriaAppShell(
+                                user = user,
+                                authManager = authManager,
+                                prefsStore = prefsStore,
+                                onSignOut = {
+                                    scope.launch {
+                                        authManager.signOut(activityContext)
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -119,9 +180,15 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
+private fun AriaAppShell(
+    user: FirebaseUser,
+    authManager: FirebaseAuthManager,
+    prefsStore: AriaPreferencesStore,
+    onSignOut: () -> Unit
+) {
     val context = LocalContext.current
     val viewModel: AriaViewModel = viewModel(
+        key = user.uid,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -129,6 +196,9 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
                 }
                 val roomDb = AriaDatabase.getInstance(app)
                 val repository = AriaRepository(
+                    userId = user.uid,
+                    firestore = authManager.firestore,
+                    auth = authManager.auth,
                     localDb = roomDb,
                     prefsStore = prefsStore,
                     appContext = app.applicationContext
@@ -137,7 +207,8 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
                 AriaViewModel(
                     repository = repository,
                     prefsStore = prefsStore,
-                    voiceManager = voiceManager
+                    voiceManager = voiceManager,
+                    initialDisplayName = user.displayName
                 )
             }
         }
@@ -147,16 +218,23 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
     val localPrefs by viewModel.localPrefs.collectAsStateWithLifecycle()
     val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
     val memoriesState by viewModel.memoriesState.collectAsStateWithLifecycle()
+    val decisionsState by viewModel.decisionsState.collectAsStateWithLifecycle()
     val chatUiState by viewModel.chatUiState.collectAsStateWithLifecycle()
     val voiceUiState by viewModel.voiceUiState.collectAsStateWithLifecycle()
+    val liveVoiceUiState by viewModel.liveVoiceUiState.collectAsStateWithLifecycle()
+    val imageStudioState by viewModel.imageStudioState.collectAsStateWithLifecycle()
+    val docAudioState by viewModel.docAudioState.collectAsStateWithLifecycle()
+    val decideSearchState by viewModel.decideSearchState.collectAsStateWithLifecycle()
     val memoryActionMessage by viewModel.memoryActionMessage.collectAsStateWithLifecycle()
+
+    var selectedStudioTab by remember { mutableStateOf(StudioToolTab.LIVE) }
 
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
-    ) { /* The external camera app owns capture and result handling. */ }
+    ) { /* External camera app handles capture */ }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -189,6 +267,13 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
                 selectedIcon = Icons.Rounded.ChatBubble,
                 unselectedIcon = Icons.Outlined.ChatBubbleOutline,
                 testTag = "nav_chat_tab"
+            ),
+            AriaNavItem(
+                route = ROUTE_STUDIO,
+                labelRes = R.string.nav_studio,
+                selectedIcon = Icons.Rounded.AutoAwesome,
+                unselectedIcon = Icons.Outlined.AutoAwesome,
+                testTag = "nav_studio_tab"
             ),
             AriaNavItem(
                 route = ROUTE_MEMORY,
@@ -239,7 +324,9 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
                                 label = {
                                     Text(
                                         text = stringResource(item.labelRes),
-                                        style = MaterialTheme.typography.labelMedium
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 modifier = Modifier.testTag(item.testTag)
@@ -268,7 +355,9 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
                                 label = {
                                     Text(
                                         text = stringResource(item.labelRes),
-                                        style = MaterialTheme.typography.labelMedium
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 modifier = Modifier.testTag(item.testTag)
@@ -293,6 +382,10 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
                             },
                             onOpenPhoneSettings = {
                                 context.startActivity(Intent(AndroidSettings.ACTION_SETTINGS))
+                            },
+                            onOpenStudioTab = { tab ->
+                                selectedStudioTab = tab
+                                navigateTo(ROUTE_STUDIO)
                             }
                         )
                     }
@@ -316,7 +409,41 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
                             onToggleVoiceLocale = viewModel::toggleVoiceLocale,
                             onDismissVoiceError = viewModel::dismissVoiceError,
                             onSpeakMessage = viewModel::speakMessage,
-                            onCycleLanguageMode = viewModel::setLanguageMode
+                            onCycleLanguageMode = viewModel::setLanguageMode,
+                            onSelectChatModel = viewModel::selectChatModel,
+                            onToggleSearchGrounding = viewModel::toggleSearchGrounding,
+                            onToggleMapsGrounding = viewModel::toggleMapsGrounding
+                        )
+                    }
+
+                    composable(ROUTE_STUDIO) {
+                        StudioScreen(
+                            selectedTab = selectedStudioTab,
+                            onSelectTab = { selectedStudioTab = it },
+                            liveVoiceUiState = liveVoiceUiState,
+                            onSelectLiveMode = viewModel::setLiveSessionMode,
+                            onStartLiveSession = viewModel::startLiveVoiceSession,
+                            onStopLiveSession = viewModel::stopLiveVoiceSession,
+                            onClearLiveTranscripts = viewModel::clearLiveTranscripts,
+                            imageStudioState = imageStudioState,
+                            onImagePromptChange = viewModel::onImagePromptChange,
+                            onImageAspectRatioChange = viewModel::onImageAspectRatioChange,
+                            onSourceImageSelected = viewModel::onSourceImageSelected,
+                            onGenerateOrEditImage = viewModel::generateOrEditImage,
+                            docAudioState = docAudioState,
+                            onSetAnalysisAudioMode = viewModel::setAnalysisAudioMode,
+                            onAnalysisFilePicked = viewModel::onAnalysisFilePicked,
+                            onDocInstructionChanged = viewModel::onDocInstructionChanged,
+                            onAudioActionModeChanged = viewModel::onAudioActionModeChanged,
+                            onRunDocOrAudioAnalysis = viewModel::runDocOrAudioAnalysis,
+                            decideSearchState = decideSearchState,
+                            savedDecisions = decisionsState,
+                            onDecisionTopicChange = viewModel::onDecisionTopicChange,
+                            onDecisionContextChange = viewModel::onDecisionContextChange,
+                            onEvaluateDecision = viewModel::evaluateDecision,
+                            onDeleteDecision = viewModel::deleteDecision,
+                            onSearchQueryChange = viewModel::onSearchQueryChange,
+                            onRunSmartSearch = viewModel::runSmartSearch
                         )
                     }
 
@@ -341,7 +468,9 @@ private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
                             onSaveProfile = viewModel::updateSettings,
                             onVoiceAutoSendChanged = viewModel::setVoiceAutoSend,
                             onThemeOverrideChanged = viewModel::setThemeOverride,
-                            onClearChatHistory = viewModel::clearChatHistory
+                            onClearChatHistory = viewModel::clearChatHistory,
+                            accountEmail = user.email,
+                            onSignOut = onSignOut
                         )
                     }
                 }

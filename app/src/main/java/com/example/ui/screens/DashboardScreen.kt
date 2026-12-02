@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import com.example.R
+import com.example.model.StudioToolTab
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -84,7 +85,8 @@ fun DashboardScreen(
     onOpenSettings: () -> Unit,
     onStartVoice: () -> Unit,
     onOpenCamera: () -> Unit,
-    onOpenPhoneSettings: () -> Unit
+    onOpenPhoneSettings: () -> Unit,
+    onOpenStudioTab: (StudioToolTab) -> Unit = {}
 ) {
     val context = LocalContext.current
     val battery = remember {
@@ -185,17 +187,29 @@ fun DashboardScreen(
         Text("ARIA INTELLIGENCE", color = Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FeatureTile("AI Chat", Icons.Rounded.ChatBubble, Cyan, Modifier.weight(1f), onOpenChat)
-                FeatureTile("Neural Intelligence", Icons.Rounded.Psychology, Violet, Modifier.weight(1f), onOpenChat)
+                FeatureTile("AI Chat & Search", Icons.Rounded.ChatBubble, Cyan, Modifier.weight(1f), onOpenChat)
+                FeatureTile("Live Voice & Translate", Icons.Rounded.Psychology, Violet, Modifier.weight(1f)) {
+                    onOpenStudioTab(StudioToolTab.LIVE)
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FeatureTile("Open Camera", Icons.Rounded.CameraAlt, Cyan, Modifier.weight(1f), onOpenCamera)
                 FeatureTile("Voice Assistant", Icons.Rounded.Mic, Violet, Modifier.weight(1f), onStartVoice)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FeatureTile("Create & Edit Images", Icons.Rounded.AutoAwesome, Cyan, Modifier.weight(1f)) {
+                    onOpenStudioTab(StudioToolTab.IMAGE)
+                }
+                FeatureTile("Docs & Audio", Icons.Rounded.Memory, Violet, Modifier.weight(1f)) {
+                    onOpenStudioTab(StudioToolTab.DOCS_AUDIO)
+                }
+                FeatureTile("Decide & Search", Icons.Rounded.Apps, Mint, Modifier.weight(1f)) {
+                    onOpenStudioTab(StudioToolTab.DECIDE_SEARCH)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FeatureTile("Phone Settings", Icons.Rounded.PhoneAndroid, Mint, Modifier.weight(1f), onOpenPhoneSettings)
                 FeatureTile("Memory", Icons.Rounded.Memory, Violet, Modifier.weight(1f), onOpenMemory)
-                FeatureTile("AI Tools • Chat", Icons.Rounded.AutoAwesome, Cyan, Modifier.weight(1f), onOpenChat)
             }
         }
 

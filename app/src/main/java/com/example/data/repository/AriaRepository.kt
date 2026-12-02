@@ -4,23 +4,33 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.example.data.ai.AriaStudioAiService
 import com.example.data.local.AriaDatabase
 import com.example.data.local.AriaPreferencesStore
 import com.example.data.local.CachedMemoryEntity
 import com.example.data.local.CachedMessageEntity
 import com.example.domain.GreetingEngine
+import com.example.firebase.FirebaseAuthManager
+import com.example.firebase.FirebaseDiagnostics
+import com.example.firebase.FirestoreOperationType
+import com.example.firebase.handleFirestoreError
+import com.example.model.AiChatModelOption
 import com.example.model.AssistantMemory
 import com.example.model.ChatMessage
+import com.example.model.DecisionRecord
+import com.example.model.FirestoreChatMessage
+import com.example.model.FirestoreDecision
+import com.example.model.FirestoreMemory
+import com.example.model.FirestoreUserProfile
 import com.example.model.GreetingPeriod
+import com.example.model.GroundingSource
 import com.example.model.LanguageMode
 import com.example.model.LanguageTag
 import com.example.model.MemoryCategory
 import com.example.model.MessageRole
 import com.example.model.MessageStatus
 import com.example.model.UserProfile
-import com.example.firebase.FirebaseDiagnostics
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -34,6 +44,11 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import com.google.firebase.appcheck.FirebaseAppCheck
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import java.io.IOException
 import java.net.ConnectException
 import java.net.Inet4Address
@@ -53,26 +68,26 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "AriaRepository"
-private const val GEMINI_MODEL_NAME = "gemini-4-hydrogen"
 private const val GEMINI_FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
 private const val GEMINI_ENDPOINT_HOST = "firebasevertexai.googleapis.com"
 private const val GEMINI_ENDPOINT_URI = "https://firebasevertexai.googleapis.com"
 
-// Ktor/HTTP request timeout MUST be strictly shorter than outer coroutine withTimeout windows
-// so real HTTP/socket errors surface cleanly instead of generic TimeoutCancellationException.
 private const val PRIMARY_REQUEST_TIMEOUT_MS = 28_000L
 private const val FALLBACK_REQUEST_TIMEOUT_MS = 20_000L
 private const val STREAM_FIRST_CHUNK_TIMEOUT_MS = 15_000L
@@ -81,7 +96,6 @@ private const val UNARY_FALLBACK_TIMEOUT_MS = 35_000L
 private const val SECONDARY_FALLBACK_TIMEOUT_MS = 25_000L
 private const val REACHABILITY_PROBE_TIMEOUT_MS = 4_000L
 private const val APP_CHECK_WARMUP_TIMEOUT_MS = 8_000L
-private const val LOCAL_USER_ID = "local_user"
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -101,6 +115,8 @@ private data class ModelCacheKey(
     val modelName: String,
     val thinkingLevel: ThinkingLevel,
     val systemPromptHash: Int,
+    val useSearch: Boolean,
+    val useMaps: Boolean,
     val requestTimeoutMs: Long
 )
 
@@ -111,44 +127,68 @@ private enum class NetworkCheckResult {
 }
 
 class AriaRepository(
+    private val userId: String,
+    private val firestore: FirebaseFirestore,
+    private val auth: FirebaseAuth,
     private val localDb: AriaDatabase,
     private val prefsStore: AriaPreferencesStore,
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    val studioAiService: AriaStudioAiService = AriaStudioAiService(appContext)
 ) {
-    constructor(context: Context) : this(
+    constructor(context: Context, userId: String) : this(
+        userId = userId,
+        firestore = FirebaseAuthManager(context.applicationContext).firestore,
+        auth = FirebaseAuthManager(context.applicationContext).auth,
         localDb = AriaDatabase.getInstance(context.applicationContext),
         prefsStore = AriaPreferencesStore(context.applicationContext),
         appContext = context.applicationContext
     )
 
-    // Lazy initialization so Firebase.ai is never evaluated before configureAppCheck() runs.
     private val firebaseAi by lazy { Firebase.ai }
     private val modelCache = ConcurrentHashMap<ModelCacheKey, GenerativeModel>()
 
+    private fun userDocRef() = firestore.collection("users").document(userId)
+    private fun messagesCollection() = userDocRef().collection("messages")
+    private fun memoriesCollection() = userDocRef().collection("memories")
+    private fun decisionsCollection() = userDocRef().collection("decisions")
+
     private fun getOrCreateModel(
-        modelName: String,
-        thinkingLevel: ThinkingLevel,
+        option: AiChatModelOption,
+        useSearch: Boolean,
+        useMaps: Boolean,
         systemPrompt: String,
         requestTimeoutMs: Long
     ): GenerativeModel {
         val key = ModelCacheKey(
-            modelName = modelName,
-            thinkingLevel = thinkingLevel,
+            modelName = option.modelId,
+            thinkingLevel = option.thinkingLevel,
             systemPromptHash = systemPrompt.hashCode(),
+            useSearch = useSearch,
+            useMaps = useMaps,
             requestTimeoutMs = requestTimeoutMs
         )
         return modelCache.getOrPut(key) {
-            firebaseAi.generativeModel(
-                modelName = modelName,
-                generationConfig = generationConfig {
-                    temperature = 0.7f
-                    thinkingConfig = thinkingConfig {
-                        this.thinkingLevel = thinkingLevel
-                    }
-                },
-                systemInstruction = content { text(systemPrompt) },
-                requestOptions = RequestOptions(timeoutInMillis = requestTimeoutMs)
-            )
+            if (!useSearch && !useMaps) {
+                firebaseAi.generativeModel(
+                    modelName = option.modelId,
+                    generationConfig = generationConfig {
+                        temperature = if (option == AiChatModelOption.DEEP) 0.5f else 0.7f
+                        thinkingConfig = thinkingConfig {
+                            this.thinkingLevel = option.thinkingLevel
+                        }
+                    },
+                    systemInstruction = content { text(systemPrompt) },
+                    requestOptions = RequestOptions(timeoutInMillis = requestTimeoutMs)
+                )
+            } else {
+                studioAiService.createGroundedChatModel(
+                    option = option,
+                    systemPrompt = systemPrompt,
+                    useSearch = useSearch,
+                    useMaps = useMaps,
+                    requestTimeoutMs = requestTimeoutMs
+                )
+            }
         }
     }
 
@@ -188,7 +228,6 @@ class AriaRepository(
                         return@withTimeoutOrNull null
                     }
 
-                    // Prefer IPv4 addresses first to avoid hanging on broken emulator IPv6 routes.
                     val addresses = InetAddress.getAllByName(GEMINI_ENDPOINT_HOST)
                         .sortedBy { if (it is Inet4Address) 0 else 1 }
 
@@ -260,15 +299,89 @@ class AriaRepository(
         }
     }
 
-    fun observeUserProfile(): Flow<UserProfile> = prefsStore.userProfileFlow
+    suspend fun ensureUserProfileInitialized(defaultDisplayName: String? = null) {
+        val path = "users/$userId"
+        try {
+            val snap = userDocRef().get().await()
+            if (!snap.exists()) {
+                val localProfile = prefsStore.userProfileFlow.first()
+                val resolvedName = defaultDisplayName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: localProfile.displayName.ifBlank { "Boss" }
+                val payload = mapOf(
+                    "userId" to userId,
+                    "displayName" to resolvedName.take(80),
+                    "preferredLanguage" to localProfile.languageModeEnum().name,
+                    "timezoneId" to localProfile.timezoneId.take(64),
+                    "ttsEnabled" to localProfile.ttsEnabled,
+                    "autoSpeakVoice" to localProfile.autoSpeakVoice,
+                    "speechRate" to localProfile.speechRate.coerceIn(0.5, 1.5),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                userDocRef().set(payload).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, FirestoreOperationType.CREATE, path, auth)
+        }
+    }
+
+    fun observeUserProfile(): Flow<UserProfile> = callbackFlow {
+        val path = "users/$userId"
+        val registration = userDocRef().addSnapshotListener { snapshot, error ->
+            try {
+                if (error != null) {
+                    handleFirestoreError(error, FirestoreOperationType.GET, path, auth)
+                    close(error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null && snapshot.exists()) {
+                    val dto = snapshot.toObject(
+                        FirestoreUserProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    if (dto != null) {
+                        trySend(dto.toDomain(userId))
+                    }
+                } else {
+                    trySend(UserProfile(userId = userId))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, FirestoreOperationType.GET, path, auth)
+                close(e)
+            }
+        }
+        awaitClose { registration.remove() }
+    }
 
     suspend fun setLanguageMode(mode: LanguageMode): Result<Unit> = try {
         prefsStore.setLanguageMode(mode)
+        val path = "users/$userId"
+        val snap = userDocRef().get().await()
+        if (snap.exists()) {
+            userDocRef().update(
+                mapOf(
+                    "preferredLanguage" to mode.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            ensureUserProfileInitialized()
+            userDocRef().update(
+                mapOf(
+                    "preferredLanguage" to mode.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.failure(e)
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.UPDATE, "users/$userId", auth))
     }
 
     suspend fun updateUserProfile(
@@ -279,82 +392,197 @@ class AriaRepository(
         autoSpeakVoice: Boolean,
         speechRate: Double
     ): Result<Unit> = try {
+        val cleanName = displayName.trim().ifBlank { "Boss" }.take(80)
+        val cleanTz = timezoneId.trim().ifBlank { GreetingEngine.BANGLADESH_TIMEZONE_ID }.take(64)
+        val cleanRate = speechRate.coerceIn(0.5, 1.5)
+
         prefsStore.saveUserProfile(
-            displayName = displayName,
+            displayName = cleanName,
             preferredLanguage = preferredLanguage,
-            timezoneId = timezoneId,
+            timezoneId = cleanTz,
             ttsEnabled = ttsEnabled,
             autoSpeakVoice = autoSpeakVoice,
-            speechRate = speechRate
+            speechRate = cleanRate
         )
+
+        val snap = userDocRef().get().await()
+        if (snap.exists()) {
+            userDocRef().update(
+                mapOf(
+                    "displayName" to cleanName,
+                    "preferredLanguage" to preferredLanguage.name,
+                    "timezoneId" to cleanTz,
+                    "ttsEnabled" to ttsEnabled,
+                    "autoSpeakVoice" to autoSpeakVoice,
+                    "speechRate" to cleanRate,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            userDocRef().set(
+                mapOf(
+                    "userId" to userId,
+                    "displayName" to cleanName,
+                    "preferredLanguage" to preferredLanguage.name,
+                    "timezoneId" to cleanTz,
+                    "ttsEnabled" to ttsEnabled,
+                    "autoSpeakVoice" to autoSpeakVoice,
+                    "speechRate" to cleanRate,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.failure(e)
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.WRITE, "users/$userId", auth))
     }
 
-    fun observeMessages(): Flow<List<ChatMessage>> =
-        localDb.messageCacheDao().observeMessages(LOCAL_USER_ID).map { entities ->
-            entities.map { entity ->
-                ChatMessage(
-                    id = entity.id,
-                    role = entity.role,
-                    content = entity.content,
-                    languageTag = entity.languageTag,
-                    greetingPeriod = entity.greetingPeriod,
-                    status = entity.status,
-                    createdAtMillis = entity.createdAtMillis,
-                    updatedAtMillis = entity.updatedAtMillis
-                )
+    fun observeMessages(): Flow<List<ChatMessage>> = callbackFlow {
+        val path = "users/$userId/messages"
+        val registration = messagesCollection()
+            .orderBy("createdAt", Query.Direction.ASCENDING)
+            .addSnapshotListener { snapshot, error ->
+                try {
+                    if (error != null) {
+                        handleFirestoreError(error, FirestoreOperationType.LIST, path, auth)
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    val messages = snapshot?.documents?.mapNotNull { doc ->
+                        doc.toObject(
+                            FirestoreChatMessage::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.toDomain()
+                    }.orEmpty()
+                    trySend(messages)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, FirestoreOperationType.LIST, path, auth)
+                    close(e)
+                }
             }
-        }
+        awaitClose { registration.remove() }
+    }
 
-    fun observeMemories(): Flow<List<AssistantMemory>> =
-        localDb.memoryCacheDao().observeMemories(LOCAL_USER_ID).map { entities ->
-            entities.map { entity ->
-                AssistantMemory(
-                    id = entity.id,
-                    category = entity.category,
-                    title = entity.title,
-                    content = entity.content,
-                    pinned = entity.pinned,
-                    createdAtMillis = entity.createdAtMillis,
-                    updatedAtMillis = entity.updatedAtMillis
-                )
+    fun observeMemories(): Flow<List<AssistantMemory>> = callbackFlow {
+        val path = "users/$userId/memories"
+        val registration = memoriesCollection()
+            .orderBy("updatedAt", Query.Direction.DESCENDING)
+            .addSnapshotListener { snapshot, error ->
+                try {
+                    if (error != null) {
+                        handleFirestoreError(error, FirestoreOperationType.LIST, path, auth)
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    val list = snapshot?.documents?.mapNotNull { doc ->
+                        doc.toObject(
+                            FirestoreMemory::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.toDomain()
+                    }.orEmpty()
+                        .sortedWith(compareByDescending<AssistantMemory> { it.pinned }.thenByDescending { it.updatedAtMillis })
+                    trySend(list)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, FirestoreOperationType.LIST, path, auth)
+                    close(e)
+                }
             }
-        }
+        awaitClose { registration.remove() }
+    }
+
+    fun observeDecisions(): Flow<List<DecisionRecord>> = callbackFlow {
+        val path = "users/$userId/decisions"
+        val registration = decisionsCollection()
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .addSnapshotListener { snapshot, error ->
+                try {
+                    if (error != null) {
+                        handleFirestoreError(error, FirestoreOperationType.LIST, path, auth)
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    val list = snapshot?.documents?.mapNotNull { doc ->
+                        doc.toObject(
+                            FirestoreDecision::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.toDomain()
+                    }.orEmpty()
+                    trySend(list)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, FirestoreOperationType.LIST, path, auth)
+                    close(e)
+                }
+            }
+        awaitClose { registration.remove() }
+    }
 
     suspend fun saveMessage(message: ChatMessage): Result<String> = try {
         val now = System.currentTimeMillis()
         val msgId = message.id.ifBlank { UUID.randomUUID().toString() }
+        val cleanContent = message.content.trim().take(16000)
+        val encodedSources = GroundingSource.encodeList(message.sources)
+        val greetingPeriod = message.greetingPeriodEnum().name
+
         localDb.messageCacheDao().insertMessage(
             CachedMessageEntity(
                 id = msgId,
-                userId = LOCAL_USER_ID,
+                userId = userId,
                 role = message.roleEnum().name,
-                content = message.content.trim().take(16000),
+                content = cleanContent,
                 languageTag = message.languageTagEnum().name,
-                greetingPeriod = message.greetingPeriod,
+                greetingPeriod = greetingPeriod,
                 status = message.statusEnum().name,
+                sourcesJson = encodedSources,
                 createdAtMillis = if (message.createdAtMillis > 0) message.createdAtMillis else now,
                 updatedAtMillis = now
             )
         )
+
+        val payload = hashMapOf<String, Any?>(
+            "userId" to userId,
+            "role" to message.roleEnum().name,
+            "content" to cleanContent,
+            "languageTag" to message.languageTagEnum().name,
+            "greetingPeriod" to greetingPeriod,
+            "status" to message.statusEnum().name,
+            "sourcesJson" to encodedSources.takeIf { it.isNotBlank() },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null }
+
+        messagesCollection().document(msgId).set(payload).await()
         Result.success(msgId)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.failure(e)
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.CREATE, "users/$userId/messages", auth))
     }
 
     suspend fun clearConversationHistory(): Result<Unit> = try {
-        localDb.messageCacheDao().deleteForUser(LOCAL_USER_ID)
+        localDb.messageCacheDao().deleteForUser(userId)
+        val snap = messagesCollection().get().await()
+        if (!snap.isEmpty) {
+            val chunks = snap.documents.chunked(400)
+            for (chunk in chunks) {
+                val batch = firestore.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.failure(e)
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.DELETE, "users/$userId/messages", auth))
     }
 
     suspend fun addMemory(
@@ -368,11 +596,12 @@ class AriaRepository(
         require(cleanTitle.isNotBlank() && cleanContent.isNotBlank()) {
             "Memory title and content must not be empty."
         }
+        val memId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         localDb.memoryCacheDao().insertMemory(
             CachedMemoryEntity(
-                id = UUID.randomUUID().toString(),
-                userId = LOCAL_USER_ID,
+                id = memId,
+                userId = userId,
                 category = category.name,
                 title = cleanTitle,
                 content = cleanContent,
@@ -381,11 +610,22 @@ class AriaRepository(
                 updatedAtMillis = now
             )
         )
+        memoriesCollection().document(memId).set(
+            mapOf(
+                "userId" to userId,
+                "category" to category.name,
+                "title" to cleanTitle,
+                "content" to cleanContent,
+                "pinned" to pinned,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.failure(e)
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.CREATE, "users/$userId/memories", auth))
     }
 
     suspend fun updateMemory(
@@ -409,11 +649,20 @@ class AriaRepository(
             pinned = pinned,
             updatedAtMillis = System.currentTimeMillis()
         )
+        memoriesCollection().document(memoryId).update(
+            mapOf(
+                "category" to category.name,
+                "title" to cleanTitle,
+                "content" to cleanContent,
+                "pinned" to pinned,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.failure(e)
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.UPDATE, "users/$userId/memories/$memoryId", auth))
     }
 
     suspend fun toggleMemoryPin(memoryId: String, pinned: Boolean): Result<Unit> = try {
@@ -423,21 +672,58 @@ class AriaRepository(
             pinned = pinned,
             updatedAtMillis = System.currentTimeMillis()
         )
+        memoriesCollection().document(memoryId).update(
+            mapOf(
+                "pinned" to pinned,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.failure(e)
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.UPDATE, "users/$userId/memories/$memoryId", auth))
     }
 
     suspend fun deleteMemory(memoryId: String): Result<Unit> = try {
         require(memoryId.isNotBlank()) { "Memory ID cannot be blank" }
         localDb.memoryCacheDao().deleteById(memoryId)
+        memoriesCollection().document(memoryId).delete().await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.failure(e)
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.DELETE, "users/$userId/memories/$memoryId", auth))
+    }
+
+    suspend fun saveDecisionRecord(record: DecisionRecord): Result<DecisionRecord> = try {
+        val decId = record.id.ifBlank { UUID.randomUUID().toString() }
+        val payload = mapOf(
+            "userId" to userId,
+            "topic" to record.topic.trim().take(500),
+            "verdict" to record.verdict,
+            "category" to record.category.trim().ifBlank { "General" }.take(80),
+            "score" to record.score.coerceIn(0, 100),
+            "summary" to record.summary.trim().ifBlank { "Evaluated." }.take(4000),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        decisionsCollection().document(decId).set(payload).await()
+        Result.success(record.copy(id = decId, userId = userId))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.CREATE, "users/$userId/decisions", auth))
+    }
+
+    suspend fun deleteDecisionRecord(decisionId: String): Result<Unit> = try {
+        require(decisionId.isNotBlank()) { "Decision ID cannot be blank" }
+        decisionsCollection().document(decisionId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(handleFirestoreError(e, FirestoreOperationType.DELETE, "users/$userId/decisions/$decisionId", auth))
     }
 
     suspend fun generateAriaReplyStream(
@@ -445,6 +731,9 @@ class AriaRepository(
         historyMessages: List<ChatMessage>,
         memories: List<AssistantMemory>,
         profile: UserProfile,
+        modelOption: AiChatModelOption = AiChatModelOption.BALANCED,
+        useSearchGrounding: Boolean = false,
+        useMapsGrounding: Boolean = false,
         onChunk: (String) -> Unit
     ): Result<ChatMessage> {
         return try {
@@ -488,8 +777,9 @@ class AriaRepository(
             )
 
             val primaryModel = getOrCreateModel(
-                modelName = GEMINI_MODEL_NAME,
-                thinkingLevel = ThinkingLevel.LOW,
+                option = modelOption,
+                useSearch = useSearchGrounding,
+                useMaps = useMapsGrounding,
                 systemPrompt = systemPrompt,
                 requestTimeoutMs = PRIMARY_REQUEST_TIMEOUT_MS
             )
@@ -500,15 +790,11 @@ class AriaRepository(
                 content(roleName) { text(msg.content) }
             }
 
-            Log.d(
-                TAG,
-                "Starting Gemini request model=$GEMINI_MODEL_NAME (history=${chatHistory.size}, net=$networkState)"
-            )
-
-            val finalText = withContext(Dispatchers.IO) {
+            val (finalText, sources) = withContext(Dispatchers.IO) {
                 executeWithStreamAndFallbacks(
                     primaryModel = primaryModel,
-                    fallbackModelName = GEMINI_FALLBACK_MODEL_NAME,
+                    useSearch = useSearchGrounding,
+                    useMaps = useMapsGrounding,
                     systemPrompt = systemPrompt,
                     chatHistory = chatHistory,
                     cleanPrompt = cleanPrompt,
@@ -523,11 +809,13 @@ class AriaRepository(
             val replyTag = GreetingEngine.detectLanguageTag(finalText)
             val assistantMsg = ChatMessage(
                 id = UUID.randomUUID().toString(),
+                userId = userId,
                 role = MessageRole.ASSISTANT.name,
                 content = finalText,
                 languageTag = replyTag.name,
                 greetingPeriod = GreetingPeriod.NONE.name,
                 status = MessageStatus.SENT.name,
+                sources = sources,
                 createdAtMillis = System.currentTimeMillis(),
                 updatedAtMillis = System.currentTimeMillis()
             )
@@ -551,7 +839,7 @@ class AriaRepository(
                 "firebaseapp" in lower || "google_app_id" in lower ->
                     "Firebase ঠিকভাবে ইনিশিয়ালাইজ হয়নি ($detail)।"
                 "app check" in lower || "attestation" in lower || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(lower) && "403" in lower ->
-                    "Firebase App Check যাচাইকরণ ব্যর্থ হয়েছে ($detail)। অনুগ্রহ করে Release APK ব্যবহার করুন বা App Check সেটিংস পরীক্ষা করুন।"
+                    "Firebase App Check যাচাইকরণ ব্যর্থ হয়েছে ($detail)।"
                 else ->
                     "উত্তর তৈরি করা যায়নি ($detail)। অনুগ্রহ করে নেটওয়ার্ক দেখে পুনরায় চেষ্টা করুন।"
             }
@@ -609,11 +897,7 @@ class AriaRepository(
         while (current != null && depth < 3) {
             val name = current::class.java.simpleName
             val msg = current.localizedMessage?.trim().orEmpty()
-            if (msg.isNotBlank()) {
-                parts.add("$name: $msg")
-            } else {
-                parts.add(name)
-            }
+            if (msg.isNotBlank()) parts.add("$name: $msg") else parts.add(name)
             current = current.cause
             depth++
         }
@@ -622,13 +906,15 @@ class AriaRepository(
 
     private suspend fun executeWithStreamAndFallbacks(
         primaryModel: GenerativeModel,
-        fallbackModelName: String,
+        useSearch: Boolean,
+        useMaps: Boolean,
         systemPrompt: String,
         chatHistory: List<Content>,
         cleanPrompt: String,
         onChunk: (String) -> Unit
-    ): String {
+    ): Pair<String, List<GroundingSource>> {
         val accumulated = StringBuilder()
+        val collectedSources = LinkedHashMap<String, GroundingSource>()
         val receivedAnyChunk = AtomicBoolean(false)
         var streamNeedsUnaryFallback = false
         var primaryError: Exception? = null
@@ -639,7 +925,6 @@ class AriaRepository(
             val chat = primaryModel.startChat(history = chatHistory)
             withTimeout(STREAM_TOTAL_TIMEOUT_MS) {
                 coroutineScope {
-                    val firstChunkStart = System.currentTimeMillis()
                     val firstChunkGuard = launch {
                         delay(STREAM_FIRST_CHUNK_TIMEOUT_MS)
                         if (!receivedAnyChunk.get()) {
@@ -648,14 +933,13 @@ class AriaRepository(
                     }
                     try {
                         chat.sendMessageStream(cleanPrompt).collect { chunk ->
+                            studioAiService.extractGroundingSources(chunk).forEach { src ->
+                                collectedSources.putIfAbsent(src.uri, src)
+                            }
                             val delta = chunk.text.orEmpty()
                             if (delta.isNotEmpty()) {
                                 if (receivedAnyChunk.compareAndSet(false, true)) {
                                     firstChunkGuard.cancel()
-                                    Log.d(
-                                        TAG,
-                                        "First stream chunk in ${System.currentTimeMillis() - firstChunkStart}ms"
-                                    )
                                 }
                                 accumulated.append(delta)
                                 withContext(Dispatchers.Main) {
@@ -669,12 +953,11 @@ class AriaRepository(
                 }
             }
         } catch (e: StreamStallException) {
-            Log.w(TAG, "Stream stalled before first chunk (${STREAM_FIRST_CHUNK_TIMEOUT_MS}ms); trying unary sendMessage", e)
+            Log.w(TAG, "Stream stalled before first chunk; trying unary sendMessage", e)
             streamNeedsUnaryFallback = true
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             if (!receivedAnyChunk.get()) {
-                Log.w(TAG, "Stream timed out before first chunk; trying unary sendMessage", e)
                 primaryError = e
                 streamNeedsUnaryFallback = true
             } else {
@@ -683,11 +966,8 @@ class AriaRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (isDirectNetworkFailure(e) || isNonRetryableClientError(e)) {
-                throw e
-            }
+            if (isDirectNetworkFailure(e) || isNonRetryableClientError(e)) throw e
             if (!receivedAnyChunk.get() && (isTransientAiFailure(e) || e.message.orEmpty().isNotBlank())) {
-                Log.w(TAG, "Stream failed before first chunk (${formatDetailedError(e)}); trying unary", e)
                 primaryError = e
                 streamNeedsUnaryFallback = true
             } else {
@@ -696,46 +976,35 @@ class AriaRepository(
         }
 
         if (!streamNeedsUnaryFallback && accumulated.isNotBlank()) {
-            return accumulated.toString().trim()
+            return accumulated.toString().trim() to collectedSources.values.toList()
         }
 
-        // Unary fallback on primary model (catch TimeoutCancellationException BEFORE CancellationException!)
         try {
             val unaryChat = primaryModel.startChat(history = chatHistory)
             val response = withTimeout(UNARY_FALLBACK_TIMEOUT_MS) {
                 unaryChat.sendMessage(cleanPrompt)
             }
             val text = extractResponseText(response)
+            val sources = studioAiService.extractGroundingSources(response)
             if (text.isNotBlank()) {
-                withContext(Dispatchers.Main) {
-                    onChunk(text)
-                }
-                return text
+                withContext(Dispatchers.Main) { onChunk(text) }
+                return text to sources
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary unary fallback timed out (${UNARY_FALLBACK_TIMEOUT_MS}ms)", e)
-            if (primaryError == null) {
-                primaryError = e
-            }
+            if (primaryError == null) primaryError = e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Primary unary fallback failed (${formatDetailedError(e)})", e)
-            if (isDirectNetworkFailure(e) || isNonRetryableClientError(e)) {
-                throw e
-            }
-            if (primaryError == null) {
-                primaryError = e
-            }
+            if (isDirectNetworkFailure(e) || isNonRetryableClientError(e)) throw e
+            if (primaryError == null) primaryError = e
         }
 
-        // Secondary fallback on ultra-fast Gemini 3.5 Flash-Lite
         try {
-            Log.w(TAG, "Retrying with fallback model=$fallbackModelName")
             val fallbackModel = getOrCreateModel(
-                modelName = fallbackModelName,
-                thinkingLevel = ThinkingLevel.MINIMAL,
+                option = AiChatModelOption.FAST,
+                useSearch = useSearch,
+                useMaps = useMaps,
                 systemPrompt = systemPrompt,
                 requestTimeoutMs = FALLBACK_REQUEST_TIMEOUT_MS
             )
@@ -744,20 +1013,18 @@ class AriaRepository(
                 fallbackChat.sendMessage(cleanPrompt)
             }
             val text = extractResponseText(response)
+            val sources = studioAiService.extractGroundingSources(response)
             if (text.isNotBlank()) {
-                withContext(Dispatchers.Main) {
-                    onChunk(text)
-                }
-                return text
+                withContext(Dispatchers.Main) { onChunk(text) }
+                return text to sources
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.e(TAG, "Fallback model $fallbackModelName timed out (${SECONDARY_FALLBACK_TIMEOUT_MS}ms)", e)
             throw primaryError ?: e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Fallback model $fallbackModelName failed (${formatDetailedError(e)})", e)
+            Log.e(TAG, "Fallback model $GEMINI_FALLBACK_MODEL_NAME failed", e)
             throw primaryError ?: e
         }
 
@@ -779,8 +1046,8 @@ class AriaRepository(
 
     suspend fun seedInitialGreetingIfNeeded(profile: UserProfile): Result<Unit> {
         return try {
-            val count = localDb.messageCacheDao().countForUser(LOCAL_USER_ID)
-            if (count > 0) return Result.success(Unit)
+            val existing = messagesCollection().limit(1).get().await()
+            if (!existing.isEmpty) return Result.success(Unit)
 
             val greeting = GreetingEngine.currentGreeting(profile.timezoneId)
             val mode = profile.languageModeEnum()
@@ -789,6 +1056,7 @@ class AriaRepository(
 
             val msg = ChatMessage(
                 id = UUID.randomUUID().toString(),
+                userId = userId,
                 role = MessageRole.ASSISTANT.name,
                 content = greetingText,
                 languageTag = tag.name,
@@ -807,11 +1075,6 @@ class AriaRepository(
     }
 
     companion object {
-        /**
-         * Ensures Gemini multi-turn chat history always starts with a 'user' turn,
-         * alternates strictly between 'user' and 'model', and ends with a 'model' turn
-         * before appending the next user prompt.
-         */
         fun sanitizeChatHistory(historyMessages: List<ChatMessage>, maxMessages: Int = 18): List<ChatMessage> {
             val valid = historyMessages
                 .filter { it.statusEnum() == MessageStatus.SENT && it.content.isNotBlank() }
@@ -829,7 +1092,6 @@ class AriaRepository(
                     if (role != lastRole) {
                         alternating.add(msg)
                     } else {
-                        // Replace duplicate consecutive same-role message with the latest one
                         alternating[alternating.lastIndex] = msg
                     }
                 }

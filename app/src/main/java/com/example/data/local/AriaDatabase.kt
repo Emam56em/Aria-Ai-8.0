@@ -21,6 +21,7 @@ data class CachedMessageEntity(
     val languageTag: String,
     val greetingPeriod: String?,
     val status: String,
+    val sourcesJson: String = "",
     val createdAtMillis: Long,
     val updatedAtMillis: Long
 )
@@ -48,6 +49,9 @@ interface MessageCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: CachedMessageEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessages(messages: List<CachedMessageEntity>)
+
     @Query("DELETE FROM cached_messages WHERE userId = :userId")
     suspend fun deleteForUser(userId: String)
 }
@@ -59,6 +63,9 @@ interface MemoryCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMemory(memory: CachedMemoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMemories(memories: List<CachedMemoryEntity>)
 
     @Query(
         "UPDATE cached_memories SET category = :category, title = :title, content = :content, pinned = :pinned, updatedAtMillis = :updatedAtMillis WHERE id = :id"
@@ -77,11 +84,14 @@ interface MemoryCacheDao {
 
     @Query("DELETE FROM cached_memories WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM cached_memories WHERE userId = :userId")
+    suspend fun deleteForUser(userId: String)
 }
 
 @Database(
     entities = [CachedMessageEntity::class, CachedMemoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AriaDatabase : RoomDatabase() {
@@ -98,7 +108,10 @@ abstract class AriaDatabase : RoomDatabase() {
                     context.applicationContext,
                     AriaDatabase::class.java,
                     "aria_ai_local_cache.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

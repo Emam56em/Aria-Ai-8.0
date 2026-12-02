@@ -1,0 +1,199 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasValidProfileFields(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'displayName',
+          'preferredLanguage',
+          'timezoneId',
+          'ttsEnabled',
+          'autoSpeakVoice',
+          'speechRate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'preferredLanguage',
+          'timezoneId',
+          'ttsEnabled',
+          'autoSpeakVoice',
+          'speechRate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.preferredLanguage in ['AUTO', 'BN', 'EN']
+        && data.timezoneId is string && data.timezoneId.size() >= 1 && data.timezoneId.size() <= 64
+        && data.ttsEnabled is bool
+        && data.autoSpeakVoice is bool
+        && data.speechRate is number && data.speechRate >= 0.5 && data.speechRate <= 1.5
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasValidMessageFields(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'role',
+          'content',
+          'languageTag',
+          'greetingPeriod',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'role',
+          'content',
+          'languageTag',
+          'greetingPeriod',
+          'status',
+          'sourcesJson',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.role in ['USER', 'ASSISTANT']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 16000
+        && data.languageTag in ['BN', 'EN', 'MIXED']
+        && data.greetingPeriod in ['NONE', 'MORNING', 'AFTERNOON', 'EVENING', 'NIGHT']
+        && data.status in ['SENT', 'ERROR']
+        && (!('sourcesJson' in data) || (data.sourcesJson is string && data.sourcesJson.size() <= 4000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasValidMemoryFields(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'category',
+          'title',
+          'content',
+          'pinned',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'category',
+          'title',
+          'content',
+          'pinned',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.category in ['PREFERENCES', 'PERSONALITY', 'INSTRUCTIONS', 'PROJECTS', 'SUMMARY', 'DECISIONS']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && data.pinned is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasValidDecisionFields(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'topic',
+          'verdict',
+          'category',
+          'score',
+          'summary',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'topic',
+          'verdict',
+          'category',
+          'score',
+          'summary',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 500
+        && data.verdict in ['YES', 'NO', 'CONDITIONAL']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.score is int && data.score >= 0 && data.score <= 100
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 4000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get, list: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && hasValidProfileFields(request.resource.data, userId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && hasValidProfileFields(request.resource.data, userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isOwner(userId);
+
+      match /messages/{messageId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidMessageFields(request.resource.data, userId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && hasValidMessageFields(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isOwner(userId);
+      }
+
+      match /memories/{memoryId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidMemoryFields(request.resource.data, userId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && hasValidMemoryFields(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isOwner(userId);
+      }
+
+      match /decisions/{decisionId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && hasValidDecisionFields(request.resource.data, userId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && hasValidDecisionFields(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

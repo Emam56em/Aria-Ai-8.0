@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +25,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +55,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
@@ -60,6 +66,7 @@ import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -98,8 +105,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.model.AiChatModelOption
 import com.example.model.ChatMessage
 import com.example.model.ChatUiState
+import com.example.model.GroundingSource
 import com.example.model.LanguageMode
 import com.example.model.MessageRole
 import com.example.model.ResourceState
@@ -109,7 +118,7 @@ import com.example.model.VoiceUiState
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     profile: UserProfile,
@@ -128,6 +137,9 @@ fun ChatScreen(
     onDismissVoiceError: () -> Unit,
     onSpeakMessage: (String, String) -> Unit,
     onCycleLanguageMode: (LanguageMode) -> Unit,
+    onSelectChatModel: (AiChatModelOption) -> Unit = {},
+    onToggleSearchGrounding: () -> Unit = {},
+    onToggleMapsGrounding: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -262,6 +274,56 @@ fun ChatScreen(
                 }
             }
         )
+
+        // Grounding Tools & Model Selector Strip
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = chatUiState.useSearchGrounding,
+                    onClick = onToggleSearchGrounding,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = "Google Search Grounding",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("Search", style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("toggle_search_grounding")
+                )
+                FilterChip(
+                    selected = chatUiState.useMapsGrounding,
+                    onClick = onToggleMapsGrounding,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Place,
+                            contentDescription = "Google Maps Grounding",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("Maps", style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("toggle_maps_grounding")
+                )
+                AiChatModelOption.entries.forEach { option ->
+                    FilterChip(
+                        selected = chatUiState.selectedModel == option,
+                        onClick = { onSelectChatModel(option) },
+                        label = { Text(option.shortLabel, style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("model_chip_${option.name.lowercase()}")
+                    )
+                }
+            }
+        }
 
         // Error or Voice Notice Banners
         AnimatedVisibility(visible = chatUiState.errorMessage != null) {
@@ -601,6 +663,7 @@ private fun TimeAwareGreetingBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubble(
     message: ChatMessage,
@@ -650,6 +713,46 @@ private fun MessageBubble(
                         MaterialTheme.colorScheme.onSurface
                     }
                 )
+
+                if (!isUser && message.sources.isNotEmpty()) {
+                    val linkContext = LocalContext.current
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        message.sources.forEach { source: GroundingSource ->
+                            AssistChip(
+                                onClick = {
+                                    runCatching {
+                                        linkContext.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(source.uri))
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (source.sourceType == "MAPS") {
+                                            Icons.Rounded.Place
+                                        } else {
+                                            Icons.Rounded.Public
+                                        },
+                                        contentDescription = source.sourceType,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = source.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

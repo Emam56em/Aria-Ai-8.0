@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -77,6 +78,8 @@ fun SettingsScreen(
     onVoiceAutoSendChanged: (Boolean) -> Unit,
     onThemeOverrideChanged: (Boolean?) -> Unit,
     onClearChatHistory: () -> Unit,
+    accountEmail: String? = null,
+    onSignOut: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var displayName by remember(profile.displayName) { mutableStateOf(profile.displayName) }
@@ -310,6 +313,30 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
                     Spacer(modifier = Modifier.padding(horizontal = 4.dp))
                     Text("চ্যাট হিস্ট্রি পরিষ্কার করুন / Clear Chat History")
+                }
+
+                if (onSignOut != null) {
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("sign_out_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
+                        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                        Text(
+                            if (!accountEmail.isNullOrBlank()) {
+                                "সাইন আউট ($accountEmail)"
+                            } else {
+                                "সাইন আউট করুন / Sign Out"
+                            }
+                        )
+                    }
                 }
 
                 Card(

@@ -14,6 +14,7 @@
     <string name="cd_pin_memory">Pin memory</string>
     <string name="nav_home">হোম / Home</string>
     <string name="nav_chat">চ্যাট / Chat</string>
+    <string name="nav_studio">স্টুডিও / Studio</string>
     <string name="nav_memory">মেমোরি / Memory</string>
     <string name="nav_settings">সেটিংস / Settings</string>
     <string name="chat_input_hint_bn">আরিয়াকে কিছু বলুন বা লিখুন...</string>
