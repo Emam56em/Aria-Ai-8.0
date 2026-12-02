@@ -1,17 +1,17 @@
-name: Build Android APK
+name: Build Signed Release APK
 
 on:
   push:
     branches:
-      - main
-      - master
-      - fix/firebase-initialization
+      - fix/main-release-signing-secrets
   workflow_dispatch:
 
-jobs:
-  build-apk:
-    runs-on: ubuntu-latest
+permissions:
+  contents: read
 
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,17 +23,16 @@ jobs:
         run: |
           if [ ! -f app/google-services.json ]; then
             if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              printf '%s\\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             elif [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
-              echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 --decode > app/google-services.json
             else
-              echo "ERROR: app/google-services.json is missing from the repo (AI Studio excludes it on GitHub push)."
-              echo "Fix: In GitHub repo Settings -> Secrets and variables -> Actions, add a repository secret named GOOGLE_SERVICES_JSON containing the contents of app/google-services.json from AI Studio."
+              echo "Missing GOOGLE_SERVICES_JSON or GOOGLE_SERVICES_JSON_B64 repository secret."
               exit 1
             fi
           fi
-          grep -q "com.aistudio.ariaai.vqmxtr" app/google-services.json || {
-            echo "ERROR: app/google-services.json does not contain package com.aistudio.ariaai.vqmxtr"
+          grep -q '"package_name"[[:space:]]*:[[:space:]]*"com.aistudio.ariaai.vqmxtr"' app/google-services.json || {
+            echo "Firebase config package_name does not match com.aistudio.ariaai.vqmxtr"
             exit 1
           }
 
@@ -43,68 +42,55 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
 
-      - name: Prepare debug keystore
-        run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
-          fi
-
-      - name: Prepare release upload keystore
+      - name: Decode and validate release keystore
         env:
-          SECRET_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          SECRET_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          SECRET_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          ARIA_KEYSTORE_BASE64: ${{ secrets.ARIA_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
-          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
-            echo "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
-            STORE_PW="$SECRET_STORE_PASSWORD"
-            KEY_PW="$SECRET_KEY_PASSWORD"
-          else
-            STORE_PW="aria-release-keystore-pass"
-            KEY_PW="aria-release-keystore-pass"
-            rm -f "$KEYSTORE_FILE"
-            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
-              -storetype PKCS12 \
-              -storepass "$STORE_PW" -alias upload -keypass "$KEY_PW" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Aria AI Release,O=AriaAI,C=US"
-          fi
-          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=$STORE_PW" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
+          test -n "$ARIA_KEYSTORE_BASE64" || { echo "Missing ARIA_KEYSTORE_BASE64"; exit 1; }
+          test -n "$KEYSTORE_PASSWORD" || { echo "Missing KEYSTORE_PASSWORD"; exit 1; }
+          test -n "$KEY_ALIAS" || { echo "Missing KEY_ALIAS"; exit 1; }
+          test -n "$KEY_PASSWORD" || { echo "Missing KEY_PASSWORD"; exit 1; }
+          KEYSTORE_FILE="$RUNNER_TEMP/aria-ai-release.jks"
+          printf '%s' "$ARIA_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          test -s "$KEYSTORE_FILE"
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+          {
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE"
+            echo "STORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
-      - name: Build Release and Debug APKs
+      - name: Build signed Release APK
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew assembleRelease assembleDebug --no-daemon
+            ./gradlew :app:assembleRelease --no-daemon
           else
-            gradle assembleRelease assembleDebug --no-daemon
+            gradle :app:assembleRelease --no-daemon
           fi
 
-      - name: Upload Release APK (Phone Ready)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Aria-AI-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
+      - name: Verify APK signature
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
 
-      - name: Upload Debug APK
+      - name: Upload signed Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: Aria-AI-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Aria-AI-8.0-signed-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
