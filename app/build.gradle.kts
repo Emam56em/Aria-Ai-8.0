@@ -1,5 +1,3 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -77,10 +75,6 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
-
-// Firebase configuration is required; fail the build rather than silently producing
-// an APK that cannot initialize the default Firebase app.
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.FAIL }
 
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
