@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Aria AI 4.0</string>
+    <string name="cd_aria_avatar">Aria AI 4.0 Avatar</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_voice_input">Voice input</string>
+    <string name="cd_stop_voice">Stop and finish voice input</string>
+    <string name="cd_cancel_voice">Cancel voice input</string>
+    <string name="cd_switch_voice_language">Switch voice recognition language</string>
+    <string name="cd_speak_reply">Read reply aloud</string>
+    <string name="cd_stop_speaking">Stop speaking</string>
+    <string name="cd_copy_message">Copy message</string>
+    <string name="cd_add_memory">Add memory</string>
+    <string name="cd_delete_memory">Delete memory</string>
+    <string name="cd_pin_memory">Pin memory</string>
+    <string name="nav_home">হোম / Home</string>
+    <string name="nav_chat">চ্যাট / Chat</string>
+    <string name="nav_memory">মেমোরি / Memory</string>
+    <string name="nav_settings">সেটিংস / Settings</string>
+    <string name="chat_input_hint_bn">আরিয়াকে কিছু বলুন বা লিখুন...</string>
+    <string name="chat_input_hint_en">Ask Aria anything in English or বাংলা...</string>
+    <string name="retry">পুনরায় চেষ্টা করুন / Retry</string>
+</resources>
