@@ -64,7 +64,6 @@ import com.example.data.local.AriaDatabase
 import com.example.data.local.AriaPreferencesStore
 import com.example.data.local.LocalAriaPrefs
 import com.example.data.repository.AriaRepository
-import com.example.firebase.configureAppCheck
 import com.example.model.StudioToolTab
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.DashboardScreen
@@ -93,9 +92,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Configure Firebase App Check with launch intent before any UI or Firebase AI operations.
-        configureAppCheck(this, intent)
-
         enableEdgeToEdge()
 
         setContent {
@@ -117,13 +113,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        if (intent.hasExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")) {
-            configureAppCheck(this, intent)
-        }
-    }
 }
 
 @Composable
