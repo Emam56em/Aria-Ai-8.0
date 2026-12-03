@@ -53,8 +53,7 @@ private const val STOP_TIMEOUT_MS = 5_000L
 class AriaViewModel(
     private val repository: AriaRepository,
     private val prefsStore: AriaPreferencesStore,
-    private val voiceManager: AriaVoiceManager,
-    private val initialDisplayName: String? = null
+    private val voiceManager: AriaVoiceManager
 ) : ViewModel() {
 
     val localPrefs: StateFlow<LocalAriaPrefs> = prefsStore.prefsFlow.stateIn(
@@ -178,7 +177,6 @@ class AriaViewModel(
 
     private fun bootstrapSession() {
         viewModelScope.launch {
-            repository.ensureUserProfileInitialized(initialDisplayName)
             val profile = repository.observeUserProfile().first()
             _voiceLocale.value = VoiceRecognitionLocale.fromLanguageMode(profile.languageModeEnum())
             _chatUiState.update {

@@ -1,11 +1,6 @@
 package com.example.model
 
-import androidx.annotation.Keep
 import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
-import java.util.Date
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -135,7 +130,7 @@ data class GroundingSource(
 }
 
 data class UserProfile(
-    val userId: String = "",
+    val userId: String = "local_user",
     val displayName: String = "Boss",
     val preferredLanguage: String = LanguageMode.AUTO.name,
     val timezoneId: String = "Asia/Dhaka",
@@ -148,7 +143,7 @@ data class UserProfile(
 
 data class ChatMessage(
     val id: String = "",
-    val userId: String = "",
+    val userId: String = "local_user",
     val role: String = MessageRole.USER.name,
     val content: String = "",
     val languageTag: String = LanguageTag.EN.name,
@@ -166,7 +161,7 @@ data class ChatMessage(
 
 data class AssistantMemory(
     val id: String = "",
-    val userId: String = "",
+    val userId: String = "local_user",
     val category: String = MemoryCategory.PREFERENCES.name,
     val title: String = "",
     val content: String = "",
@@ -179,7 +174,7 @@ data class AssistantMemory(
 
 data class DecisionRecord(
     val id: String = "",
-    val userId: String = "",
+    val userId: String = "local_user",
     val topic: String = "",
     val verdict: String = "CONDITIONAL",
     val category: String = "General",
@@ -198,107 +193,3 @@ data class SemanticMatchResult(
     val score: Int,
     val reason: String
 )
-
-// --- Firestore DTOs (annotated with @Keep, @IgnoreExtraProperties, @DocumentId, @ServerTimestamp) ---
-
-@Keep
-@IgnoreExtraProperties
-data class FirestoreUserProfile(
-    @DocumentId val docId: String = "",
-    val userId: String = "",
-    val displayName: String = "Boss",
-    val preferredLanguage: String = LanguageMode.AUTO.name,
-    val timezoneId: String = "Asia/Dhaka",
-    val ttsEnabled: Boolean = true,
-    val autoSpeakVoice: Boolean = false,
-    val speechRate: Double = 0.95,
-    @ServerTimestamp val createdAt: Date? = null,
-    @ServerTimestamp val updatedAt: Date? = null
-) {
-    fun toDomain(fallbackUserId: String): UserProfile = UserProfile(
-        userId = userId.ifBlank { fallbackUserId },
-        displayName = displayName.ifBlank { "Boss" },
-        preferredLanguage = LanguageMode.fromRaw(preferredLanguage).name,
-        timezoneId = timezoneId.ifBlank { "Asia/Dhaka" },
-        ttsEnabled = ttsEnabled,
-        autoSpeakVoice = autoSpeakVoice,
-        speechRate = speechRate.coerceIn(0.5, 1.5)
-    )
-}
-
-@Keep
-@IgnoreExtraProperties
-data class FirestoreChatMessage(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val role: String = MessageRole.USER.name,
-    val content: String = "",
-    val languageTag: String = LanguageTag.EN.name,
-    val greetingPeriod: String = GreetingPeriod.NONE.name,
-    val status: String = MessageStatus.SENT.name,
-    val sourcesJson: String? = null,
-    @ServerTimestamp val createdAt: Date? = null,
-    @ServerTimestamp val updatedAt: Date? = null
-) {
-    fun toDomain(): ChatMessage = ChatMessage(
-        id = id,
-        userId = userId,
-        role = MessageRole.fromRaw(role).name,
-        content = content,
-        languageTag = LanguageTag.fromRaw(languageTag).name,
-        greetingPeriod = GreetingPeriod.fromRaw(greetingPeriod).name,
-        status = MessageStatus.fromRaw(status).name,
-        sources = GroundingSource.decodeList(sourcesJson),
-        createdAtMillis = createdAt?.time ?: System.currentTimeMillis(),
-        updatedAtMillis = updatedAt?.time ?: System.currentTimeMillis()
-    )
-}
-
-@Keep
-@IgnoreExtraProperties
-data class FirestoreMemory(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val category: String = MemoryCategory.PREFERENCES.name,
-    val title: String = "",
-    val content: String = "",
-    val pinned: Boolean = false,
-    @ServerTimestamp val createdAt: Date? = null,
-    @ServerTimestamp val updatedAt: Date? = null
-) {
-    fun toDomain(): AssistantMemory = AssistantMemory(
-        id = id,
-        userId = userId,
-        category = MemoryCategory.fromRaw(category).name,
-        title = title,
-        content = content,
-        pinned = pinned,
-        createdAtMillis = createdAt?.time ?: System.currentTimeMillis(),
-        updatedAtMillis = updatedAt?.time ?: System.currentTimeMillis()
-    )
-}
-
-@Keep
-@IgnoreExtraProperties
-data class FirestoreDecision(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val topic: String = "",
-    val verdict: String = "CONDITIONAL",
-    val category: String = "General",
-    val score: Long = 50L,
-    val summary: String = "",
-    @ServerTimestamp val createdAt: Date? = null,
-    @ServerTimestamp val updatedAt: Date? = null
-) {
-    fun toDomain(): DecisionRecord = DecisionRecord(
-        id = id,
-        userId = userId,
-        topic = topic,
-        verdict = verdict,
-        category = category,
-        score = score.toInt().coerceIn(0, 100),
-        summary = summary,
-        createdAtMillis = createdAt?.time ?: System.currentTimeMillis()
-    )
-}

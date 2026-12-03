@@ -38,10 +38,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -66,10 +64,8 @@ import com.example.data.local.AriaDatabase
 import com.example.data.local.AriaPreferencesStore
 import com.example.data.local.LocalAriaPrefs
 import com.example.data.repository.AriaRepository
-import com.example.firebase.FirebaseAuthManager
 import com.example.firebase.configureAppCheck
 import com.example.model.StudioToolTab
-import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.MemoryScreen
@@ -78,8 +74,6 @@ import com.example.ui.screens.StudioScreen
 import com.example.ui.theme.AriaTheme
 import com.example.ui.viewmodel.AriaViewModel
 import com.example.voice.AriaVoiceManager
-import com.google.firebase.auth.FirebaseUser
-import kotlinx.coroutines.launch
 
 private const val ROUTE_HOME = "home"
 private const val ROUTE_CHAT = "chat"
@@ -105,20 +99,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val activityContext = LocalContext.current
-            val scope = rememberCoroutineScope()
-            val prefsStore = remember { AriaPreferencesStore(activityContext.applicationContext) }
-            val authManager = remember { FirebaseAuthManager(activityContext.applicationContext) }
+            val context = LocalContext.current
+            val prefsStore = remember { AriaPreferencesStore(context.applicationContext) }
             val localPrefs by prefsStore.prefsFlow.collectAsStateWithLifecycle(
                 initialValue = LocalAriaPrefs()
             )
-            val currentUser by authManager.authUserFlow.collectAsStateWithLifecycle(
-                initialValue = authManager.auth.currentUser
-            )
-
-            var isSigningIn by remember { mutableStateOf(false) }
-            var authError by remember { mutableStateOf<String?>(null) }
-
             val useDarkTheme = localPrefs.darkThemeOverride ?: true
 
             AriaTheme(darkTheme = useDarkTheme) {
@@ -126,45 +111,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    val user = currentUser
-                    if (user == null) {
-                        AuthScreen(
-                            isSigningIn = isSigningIn,
-                            errorMessage = authError,
-                            onAttemptAutoSignIn = {
-                                scope.launch {
-                                    authManager.attemptAutoSignIn(activityContext)
-                                }
-                            },
-                            onGoogleSignInClick = {
-                                if (!isSigningIn) {
-                                    isSigningIn = true
-                                    authError = null
-                                    scope.launch {
-                                        val res = authManager.signInWithGoogle(activityContext)
-                                        isSigningIn = false
-                                        res.onFailure { err ->
-                                            authError = err.localizedMessage
-                                        }
-                                    }
-                                }
-                            },
-                            onDismissError = { authError = null }
-                        )
-                    } else {
-                        key(user.uid) {
-                            AriaAppShell(
-                                user = user,
-                                authManager = authManager,
-                                prefsStore = prefsStore,
-                                onSignOut = {
-                                    scope.launch {
-                                        authManager.signOut(activityContext)
-                                    }
-                                }
-                            )
-                        }
-                    }
+                    AriaAppShell(prefsStore = prefsStore)
                 }
             }
         }
@@ -180,15 +127,9 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AriaAppShell(
-    user: FirebaseUser,
-    authManager: FirebaseAuthManager,
-    prefsStore: AriaPreferencesStore,
-    onSignOut: () -> Unit
-) {
+private fun AriaAppShell(prefsStore: AriaPreferencesStore) {
     val context = LocalContext.current
     val viewModel: AriaViewModel = viewModel(
-        key = user.uid,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -196,9 +137,6 @@ private fun AriaAppShell(
                 }
                 val roomDb = AriaDatabase.getInstance(app)
                 val repository = AriaRepository(
-                    userId = user.uid,
-                    firestore = authManager.firestore,
-                    auth = authManager.auth,
                     localDb = roomDb,
                     prefsStore = prefsStore,
                     appContext = app.applicationContext
@@ -207,8 +145,7 @@ private fun AriaAppShell(
                 AriaViewModel(
                     repository = repository,
                     prefsStore = prefsStore,
-                    voiceManager = voiceManager,
-                    initialDisplayName = user.displayName
+                    voiceManager = voiceManager
                 )
             }
         }
@@ -468,9 +405,7 @@ private fun AriaAppShell(
                             onSaveProfile = viewModel::updateSettings,
                             onVoiceAutoSendChanged = viewModel::setVoiceAutoSend,
                             onThemeOverrideChanged = viewModel::setThemeOverride,
-                            onClearChatHistory = viewModel::clearChatHistory,
-                            accountEmail = user.email,
-                            onSignOut = onSignOut
+                            onClearChatHistory = viewModel::clearChatHistory
                         )
                     }
                 }

@@ -38,6 +38,18 @@ data class CachedMemoryEntity(
     val updatedAtMillis: Long
 )
 
+@Entity(tableName = "cached_decisions")
+data class CachedDecisionEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val topic: String,
+    val verdict: String,
+    val category: String,
+    val score: Int,
+    val summary: String,
+    val createdAtMillis: Long
+)
+
 @Dao
 interface MessageCacheDao {
     @Query("SELECT * FROM cached_messages WHERE userId = :userId ORDER BY createdAtMillis ASC")
@@ -48,9 +60,6 @@ interface MessageCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: CachedMessageEntity)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertMessages(messages: List<CachedMessageEntity>)
 
     @Query("DELETE FROM cached_messages WHERE userId = :userId")
     suspend fun deleteForUser(userId: String)
@@ -63,9 +72,6 @@ interface MemoryCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMemory(memory: CachedMemoryEntity)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertMemories(memories: List<CachedMemoryEntity>)
 
     @Query(
         "UPDATE cached_memories SET category = :category, title = :title, content = :content, pinned = :pinned, updatedAtMillis = :updatedAtMillis WHERE id = :id"
@@ -84,19 +90,29 @@ interface MemoryCacheDao {
 
     @Query("DELETE FROM cached_memories WHERE id = :id")
     suspend fun deleteById(id: String)
+}
 
-    @Query("DELETE FROM cached_memories WHERE userId = :userId")
-    suspend fun deleteForUser(userId: String)
+@Dao
+interface DecisionCacheDao {
+    @Query("SELECT * FROM cached_decisions WHERE userId = :userId ORDER BY createdAtMillis DESC")
+    fun observeDecisions(userId: String): Flow<List<CachedDecisionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDecision(decision: CachedDecisionEntity)
+
+    @Query("DELETE FROM cached_decisions WHERE id = :id")
+    suspend fun deleteById(id: String)
 }
 
 @Database(
-    entities = [CachedMessageEntity::class, CachedMemoryEntity::class],
-    version = 2,
+    entities = [CachedMessageEntity::class, CachedMemoryEntity::class, CachedDecisionEntity::class],
+    version = 3,
     exportSchema = false
 )
 abstract class AriaDatabase : RoomDatabase() {
     abstract fun messageCacheDao(): MessageCacheDao
     abstract fun memoryCacheDao(): MemoryCacheDao
+    abstract fun decisionCacheDao(): DecisionCacheDao
 
     companion object {
         @Volatile
