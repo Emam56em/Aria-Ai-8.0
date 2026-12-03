@@ -55,10 +55,7 @@ jobs:
             if [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
             else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
 
@@ -77,11 +74,7 @@ jobs:
             STORE_PW="aria-release-keystore-pass"
             KEY_PW="aria-release-keystore-pass"
             rm -f "$KEYSTORE_FILE"
-            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
-              -storetype PKCS12 \
-              -storepass "$STORE_PW" -alias upload -keypass "$KEY_PW" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Aria AI Release,O=AriaAI,C=US"
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" -storetype PKCS12 -storepass "$STORE_PW" -alias upload -keypass "$KEY_PW" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Aria AI Release,O=AriaAI,C=US"
           fi
           echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=$STORE_PW" >> "$GITHUB_ENV"
