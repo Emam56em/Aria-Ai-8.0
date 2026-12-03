@@ -47,19 +47,22 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 Log.d(TAG, "App Check debug secret configured successfully.")
                 FirebaseDiagnostics.recordAppCheckProvider(
                     provider = "Debug",
-                    tokenStatus = "Debug secret injected"
+                    tokenStatus = "Debug secret injected",
+                    hasInjectedDebugToken = true
                 )
             } else {
                 Log.w(TAG, "No debug token found in Intent extra; using generated debug secret.")
                 FirebaseDiagnostics.recordAppCheckProvider(
                     provider = "Debug",
-                    tokenStatus = "Local debug secret (requires Firebase Console allowlist on physical device)"
+                    tokenStatus = "Local debug secret (requires Firebase Console allowlist on physical device)",
+                    hasInjectedDebugToken = false
                 )
             }
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
+            FirebaseDiagnostics.refreshLocalDebugToken(context, firebaseApp)
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
             val resId = context.resources.getIdentifier(

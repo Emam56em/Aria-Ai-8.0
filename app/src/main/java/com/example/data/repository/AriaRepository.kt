@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.ai.AriaStudioAiService
 import com.example.data.local.AriaDatabase
 import com.example.data.local.AriaPreferencesStore
@@ -247,7 +248,8 @@ class AriaRepository(
         withContext(Dispatchers.IO) {
             withTimeoutOrNull(APP_CHECK_WARMUP_TIMEOUT_MS) {
                 try {
-                    FirebaseDiagnostics.ensureFirebaseReady(appContext)
+                    val app = FirebaseDiagnostics.ensureFirebaseReady(appContext)
+                    FirebaseDiagnostics.refreshLocalDebugToken(appContext, app)
                     val token = suspendCancellableCoroutine<String?> { cont ->
                         FirebaseAppCheck.getInstance().getAppCheckToken(false)
                             .addOnSuccessListener { result ->
@@ -261,6 +263,7 @@ class AriaRepository(
                                 if (cont.isActive) cont.resume(null)
                             }
                     }
+                    FirebaseDiagnostics.refreshLocalDebugToken(appContext, app)
                     if (!token.isNullOrBlank()) {
                         Log.d(TAG, "App Check token pre-warmed successfully.")
                     }
@@ -619,8 +622,22 @@ class AriaRepository(
             val userMessage = when {
                 "firebaseapp" in lower || "google_app_id" in lower ->
                     "Firebase ঠিকভাবে ইনিশিয়ালাইজ হয়নি ($detail)।"
-                "app check" in lower || "attestation" in lower || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(lower) && "403" in lower ->
-                    "Firebase App Check যাচাইকরণ ব্যর্থ হয়েছে ($detail)।"
+                "app check" in lower || "attestation" in lower || (NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(lower) && "403" in lower) -> {
+                    val diag = FirebaseDiagnostics.state.value
+                    FirebaseDiagnostics.refreshLocalDebugToken(
+                        appContext,
+                        runCatching { com.google.firebase.FirebaseApp.getInstance() }.getOrNull()
+                    )
+                    if (BuildConfig.DEBUG) {
+                        val tokenHint = FirebaseDiagnostics.state.value.localDebugToken
+                            ?.let { " | Debug Token: $it" }
+                            .orEmpty()
+                        "Firebase App Check যাচাইকরণ ব্যর্থ হয়েছে ($detail)। ফোনে Debug APK চালালে Settings → Firebase & Build Status থেকে Debug Token কপি করে Firebase Console-এ যোগ করুন, অথবা Release APK ব্যবহার করুন$tokenHint।"
+                    } else {
+                        val providerDetail = diag.lastError?.takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
+                        "Firebase App Check যাচাইকরণ ব্যর্থ হয়েছে ($detail$providerDetail)।"
+                    }
+                }
                 else ->
                     "উত্তর তৈরি করা যায়নি ($detail)। অনুগ্রহ করে নেটওয়ার্ক দেখে পুনরায় চেষ্টা করুন।"
             }

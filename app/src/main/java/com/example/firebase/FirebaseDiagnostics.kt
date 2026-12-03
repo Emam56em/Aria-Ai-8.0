@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 private const val TAG = "FirebaseDiagnostics"
+private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
+private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 
 data class FirebaseDiagnosticState(
     val isDefaultAppInitialized: Boolean = false,
@@ -17,6 +19,8 @@ data class FirebaseDiagnosticState(
     val buildMode: String = if (BuildConfig.DEBUG) "Debug" else "Release",
     val appCheckProvider: String = "Not configured",
     val appCheckTokenStatus: String = "Pending",
+    val localDebugToken: String? = null,
+    val hasInjectedDebugToken: Boolean = false,
     val lastError: String? = null
 )
 
@@ -91,10 +95,16 @@ object FirebaseDiagnostics {
         return app
     }
 
-    fun recordAppCheckProvider(provider: String, tokenStatus: String, error: String? = null) {
+    fun recordAppCheckProvider(
+        provider: String,
+        tokenStatus: String,
+        error: String? = null,
+        hasInjectedDebugToken: Boolean = _state.value.hasInjectedDebugToken
+    ) {
         _state.value = _state.value.copy(
             appCheckProvider = provider,
             appCheckTokenStatus = tokenStatus,
+            hasInjectedDebugToken = hasInjectedDebugToken,
             lastError = error ?: _state.value.lastError
         )
     }
@@ -104,6 +114,20 @@ object FirebaseDiagnostics {
             appCheckTokenStatus = status,
             lastError = error
         )
+    }
+
+    fun refreshLocalDebugToken(context: Context?, app: FirebaseApp?) {
+        if (!BuildConfig.DEBUG || context == null || app == null) return
+        val secret = runCatching {
+            val prefs = context.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX${app.persistenceKey}",
+                Context.MODE_PRIVATE
+            )
+            prefs.getString(DEBUG_SECRET_KEY, null)?.trim()?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        if (secret != null && !_state.value.hasInjectedDebugToken) {
+            _state.value = _state.value.copy(localDebugToken = secret)
+        }
     }
 
     fun ensureFirebaseReady(context: Context?): FirebaseApp {

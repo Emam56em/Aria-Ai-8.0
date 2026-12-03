@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -47,7 +48,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,6 +93,7 @@ fun SettingsScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val clipboardManager = LocalClipboardManager.current
     val deviceTz = remember { TimeZone.getDefault().id }
     val firebaseDiag by FirebaseDiagnostics.state.collectAsStateWithLifecycle()
 
@@ -363,6 +367,30 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (BuildConfig.DEBUG && !firebaseDiag.localDebugToken.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "ফোনে Debug APK চালালে এই Debug Token-টি Firebase Console → App Check → Manage debug tokens-এ যোগ করুন (অথবা Release APK ব্যবহার করুন):",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(firebaseDiag.localDebugToken.orEmpty()))
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("copy_debug_token_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                                Text(
+                                    text = "Copy Debug Token: ${firebaseDiag.localDebugToken}",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
                         if (!firebaseDiag.lastError.isNullOrBlank()) {
                             Text(
                                 text = "Last error: ${firebaseDiag.lastError}",
