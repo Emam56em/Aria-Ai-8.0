@@ -65,17 +65,35 @@ jobs:
           SECRET_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
-          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
-            echo "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
-            STORE_PW="$SECRET_STORE_PASSWORD"
-            KEY_PW="$SECRET_KEY_PASSWORD"
-          else
-            STORE_PW="aria-release-keystore-pass"
-            KEY_PW="aria-release-keystore-pass"
-            rm -f "$KEYSTORE_FILE"
-            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" -storetype PKCS12 -storepass "$STORE_PW" -alias upload -keypass "$KEY_PW" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Aria AI Release,O=AriaAI,C=US"
+
+          if [ -z "$SECRET_KEYSTORE_B64" ] || [ -z "$SECRET_STORE_PASSWORD" ] || [ -z "$SECRET_KEY_PASSWORD" ]; then
+            echo "::error::Release keystore secrets are missing or unavailable to this workflow."
+            echo "Secret presence (values are never printed):"
+            [ -n "$SECRET_KEYSTORE_B64" ] && echo "RELEASE_KEYSTORE_BASE64: present" || echo "RELEASE_KEYSTORE_BASE64: MISSING"
+            [ -n "$SECRET_STORE_PASSWORD" ] && echo "RELEASE_STORE_PASSWORD: present" || echo "RELEASE_STORE_PASSWORD: MISSING"
+            [ -n "$SECRET_KEY_PASSWORD" ] && echo "RELEASE_KEY_PASSWORD: present" || echo "RELEASE_KEY_PASSWORD: MISSING"
+            echo "Add them under repository Settings > Secrets and variables > Actions, or check whether they are Environment/organization secrets unavailable to this job."
+            exit 1
           fi
+
+          printf '%s' "$SECRET_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
+
+          STORE_PW="$SECRET_STORE_PASSWORD"
+          KEY_PW="$SECRET_KEY_PASSWORD"
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PW" -alias upload >/dev/null
+          FINGERPRINT="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$STORE_PW" -alias upload | awk -F': ' '/SHA256:/{print $2; exit}')"
+          if [ -z "$FINGERPRINT" ]; then
+            echo "::error::Could not read SHA-256 fingerprint for alias 'upload'. Check the keystore alias."
+            exit 1
+          fi
+          echo "Verified existing release keystore alias 'upload'."
+          echo "Release signing certificate SHA-256: $FINGERPRINT" >> "$GITHUB_STEP_SUMMARY"
           echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=$STORE_PW" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
