@@ -6,6 +6,7 @@ on:
       - main
       - master
       - fix/firebase-initialization
+      - repair/aria-ai-8.0-audit
   workflow_dispatch:
 
 jobs:
@@ -23,7 +24,7 @@ jobs:
         run: |
           if [ ! -f app/google-services.json ]; then
             if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              printf '%s\\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             elif [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
               echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
             else
@@ -54,9 +55,9 @@ jobs:
             if [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
             else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
+              keytool -genkeypair -v -keystore debug.keystore \\
+                -storepass android -alias androiddebugkey -keypass android \\
+                -keyalg RSA -keysize 2048 -validity 10000 \\
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
@@ -76,10 +77,10 @@ jobs:
             STORE_PW="aria-release-keystore-pass"
             KEY_PW="aria-release-keystore-pass"
             rm -f "$KEYSTORE_FILE"
-            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
-              -storetype PKCS12 \
-              -storepass "$STORE_PW" -alias upload -keypass "$KEY_PW" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \\
+              -storetype PKCS12 \\
+              -storepass "$STORE_PW" -alias upload -keypass "$KEY_PW" \\
+              -keyalg RSA -keysize 2048 -validity 10000 \\
               -dname "CN=Aria AI Release,O=AriaAI,C=US"
           fi
           echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
